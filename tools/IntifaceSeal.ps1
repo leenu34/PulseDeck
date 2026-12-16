@@ -1,4 +1,4 @@
-﻿# Windows GitHub-hosted CI only. No downloads, process launch, or runtime trust decisions.
+я╗┐# Windows GitHub-hosted CI only. No downloads, process launch, or runtime trust decisions.
 Set-StrictMode -Version Latest
 
 function Assert-IntifaceHostedCI {
@@ -18,11 +18,14 @@ function Get-IntifacePins {
         EngineVersion = '5.0.4'
         StockRuntimeSha256 = '06500F5B85D8534BAE845D83B231453B821B4F86EAECC461A34AF2C8407A93B7'
         UpstreamLicenseLfSha256 = '414538A0C5426B40A2BCDBA36F7D0FB75C8EB37ACD2697D744E3B78A74B4758E'
-        Target = 'x86_64-pc-windows-msvc'
+        Target = 'x86_64-pc-windows-gnullvm'
         Manifest = 'Info/intiface/engine.json'
         Runtime = 'engine/intiface/PulseDeck-IntifaceEngine.exe'
         License = 'Info/intiface/LICENSE.txt'
         DependencyNotices = 'Info/intiface/THIRD-PARTY-NOTICES.txt'
+        ToolchainSha256 = '3A8A99A53BA23F48E8F9C41214E3170A97AEB1B0B7D9DD2EB4E2C514669A2797'
+        StdlibCopyright = 'Info/intiface/COPYRIGHT-library.html'
+        StdlibCopyrightSha256 = '626556344C12679D7CAB2C1AA2CE80DE01937B62C2C88C62F0650A469BE18799'
     }
 }
 
@@ -118,6 +121,13 @@ function Assert-IntifaceDependencyNotices([string]$Path) {
     }
 }
 
+function Assert-IntifaceStdlibCopyright([string]$Path) {
+    $file = Get-IntifaceFile $Path 2MB
+    if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -cne (Get-IntifacePins).StdlibCopyrightSha256) {
+        throw 'The packaged Rust standard library copyright file differs from the pinned toolchain.'
+    }
+}
+
 function Read-IntifaceSeal([string]$Directory, [string]$ExpectedManifestSha256) {
     Assert-IntifaceHostedCI
     if ($ExpectedManifestSha256 -cnotmatch '^[A-Fa-f0-9]{64}$') { throw 'Supply the approved Intiface manifest SHA-256.' }
@@ -128,22 +138,23 @@ function Read-IntifaceSeal([string]$Directory, [string]$ExpectedManifestSha256) 
     Assert-IntifaceChildren (Join-Path $root 'engine') @('intiface')
     Assert-IntifaceChildren (Join-Path $root 'engine\intiface') @('PulseDeck-IntifaceEngine.exe')
     Assert-IntifaceChildren (Join-Path $root 'Info') @('intiface')
-    Assert-IntifaceChildren (Join-Path $root 'Info\intiface') @('engine.json','LICENSE.txt','THIRD-PARTY-NOTICES.txt')
+    Assert-IntifaceChildren (Join-Path $root 'Info\intiface') @('engine.json','LICENSE.txt','THIRD-PARTY-NOTICES.txt','COPYRIGHT-library.html')
     $manifest = Get-IntifaceFile (Join-IntifaceRelative $root $pins.Manifest) 8KB
     $bytes = [IO.File]::ReadAllBytes($manifest.FullName)
     $observed = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
     if ($observed -cne $ExpectedManifestSha256) { throw 'Intiface manifest SHA-256 mismatch.' }
     $json = [Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json -AsHashtable -Depth 6
-    Assert-IntifaceKeys $json @('Schema','SourceCommit','PatchSha256','CargoLockSha256','Abi','EngineVersion','Target','Files')
-    if (($json.Schema -isnot [long] -and $json.Schema -isnot [int]) -or $json.Schema -cne 1 -or $json.SourceCommit -cne $pins.SourceCommit -or
+    Assert-IntifaceKeys $json @('Schema','SourceCommit','PatchSha256','CargoLockSha256','Abi','EngineVersion','Target','ToolchainSha256','Files')
+    if (($json.Schema -isnot [long] -and $json.Schema -isnot [int]) -or $json.Schema -cne 2 -or $json.SourceCommit -cne $pins.SourceCommit -or
         $json.PatchSha256 -cne $pins.PatchSha256 -or $json.Abi -cne $pins.Abi -or
-        $json.EngineVersion -cne $pins.EngineVersion -or $json.Target -cne $pins.Target -or
+        $json.EngineVersion -cne $pins.EngineVersion -or $json.Target -cne $pins.Target -or $json.ToolchainSha256 -cne $pins.ToolchainSha256 -or
         $json.CargoLockSha256 -isnot [string] -or $json.CargoLockSha256 -cne $pins.CargoLockSha256 -or
-        $json.Files -isnot [Array] -or $json.Files.Count -ne 3) { throw 'Unapproved Intiface engine identity.' }
+        $json.Files -isnot [Array] -or $json.Files.Count -ne 4) { throw 'Unapproved Intiface engine identity.' }
     $limits = [ordered]@{}
     $limits.Add($pins.Runtime,64MB)
     $limits.Add($pins.License,64KB)
     $limits.Add($pins.DependencyNotices,2MB)
+    $limits.Add($pins.StdlibCopyright,2MB)
     $expectedOrder = @($limits.Keys)
     $files = @(
         for ($i=0; $i -lt $expectedOrder.Count; $i++) {
@@ -166,5 +177,6 @@ function Read-IntifaceSeal([string]$Directory, [string]$ExpectedManifestSha256) 
     Test-IntifaceAmd64Image $files[0].Source
     Assert-IntifaceUpstreamLicense $files[1].Source
     Assert-IntifaceDependencyNotices $files[2].Source
+    Assert-IntifaceStdlibCopyright $files[3].Source
     [pscustomobject]@{Files=$files; EngineSha256=$files[0].Sha256; EngineBytes=$files[0].Bytes; ManifestSha256=$observed}
 }

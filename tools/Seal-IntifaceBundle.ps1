@@ -1,4 +1,4 @@
-﻿#requires -Version 7.2
+я╗┐#requires -Version 7.2
 <#
 .SYNOPSIS
   Seal the reviewed authenticated Intiface Windows x64 build for package CI.
@@ -16,6 +16,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[A-F0-9]{64}$')][string]$ApprovedCargoLockSha256,
     [Parameter(Mandatory)][string]$DependencyNotices,
     [Parameter(Mandatory)][ValidatePattern('^[A-F0-9]{64}$')][string]$ApprovedNoticesSha256,
+    [Parameter(Mandatory)][string]$StdlibCopyright,
     [Parameter(Mandatory)][string]$OutputDirectory
 )
 Set-StrictMode -Version Latest
@@ -43,6 +44,8 @@ $engine = Get-IntifaceFile $EngineExe 64MB
 $lock = Get-IntifaceFile (Join-Path $tree 'Cargo.lock') 2MB
 $license = Get-IntifaceFile (Join-Path $tree 'LICENSE') 64KB
 $notices = Get-IntifaceFile $DependencyNotices 2MB
+$copyright = Get-IntifaceFile $StdlibCopyright 2MB
+Assert-IntifaceStdlibCopyright $copyright.FullName
 $repo = Split-Path -Parent $PSScriptRoot
 $patch = Get-IntifaceFile (Join-Path $repo 'engine\embedded\rust-fork\pulsedeck-auth-stdin-v1.patch') 1MB
 foreach ($pair in @(
@@ -80,7 +83,8 @@ $files = @(
     foreach ($pair in @(
         @{File=$engine;Relative=$pins.Runtime},
         @{File=$license;Relative=$pins.License},
-        @{File=$notices;Relative=$pins.DependencyNotices}
+        @{File=$notices;Relative=$pins.DependencyNotices},
+        @{File=$copyright;Relative=$pins.StdlibCopyright}
     )) {
         $dst = Join-IntifaceRelative $out $pair.Relative
         [IO.File]::Copy($pair.File.FullName,$dst,$false)
@@ -91,17 +95,18 @@ $files = @(
         }
     }
 )
-if ($files[0].Sha256 -cne $ApprovedEngineSha256 -or $files[2].Sha256 -cne $ApprovedNoticesSha256) {
+if ($files[0].Sha256 -cne $ApprovedEngineSha256 -or $files[2].Sha256 -cne $ApprovedNoticesSha256 -or $files[3].Sha256 -cne $pins.StdlibCopyrightSha256) {
     throw 'A reviewed engine or notice changed during staging.'
 }
 $json = [ordered]@{
-    Schema=1
+    Schema=2
     SourceCommit=$pins.SourceCommit
     PatchSha256=$pins.PatchSha256
     CargoLockSha256=$pins.CargoLockSha256
     Abi=$pins.Abi
     EngineVersion=$pins.EngineVersion
     Target=$pins.Target
+    ToolchainSha256=$pins.ToolchainSha256
     Files=$files
 }
 $manifest = Join-IntifaceRelative $out $pins.Manifest

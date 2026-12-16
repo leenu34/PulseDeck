@@ -1,0 +1,42 @@
+name: Alpha 9 pinned engine notice seal
+on:
+  push:
+    branches: [check/alpha9-notice-seal]
+permissions:
+  contents: read
+jobs:
+  seal:
+    if: github.repository == 'leenu34/PulseDeck'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check both seal scripts and exact upstream copyright
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($script in @('tools/IntifaceSeal.ps1','tools/Seal-IntifaceBundle.ps1')) {
+            $tokens = $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script), [ref]$tokens,[ref]$errors)
+            if ($errors.Count) { throw "Parser rejected $script" }
+          }
+          . ./tools/IntifaceSeal.ps1
+          $toolchain = 'nightly-2026-09-28'
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE) { throw 'Rust pin unavailable' }
+          $identity = @(rustc "+$toolchain" -Vv)
+          if ($LASTEXITCODE -or $identity -notcontains 'commit-hash: d080e7dff1b0fc54541545252818f8cccf995d05') { throw 'Unexpected Rust compiler' }
+          $root = (rustc "+$toolchain" --print sysroot).Trim()
+          if ($LASTEXITCODE -or !$root) { throw 'Rust sysroot unavailable' }
+          $notices = @(Get-ChildItem -LiteralPath (Join-Path $root 'share/doc/rust') -Recurse -File -Filter 'COPYRIGHT-library.html')
+          $valid = @($notices | Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash -ceq (Get-IntifacePins).StdlibCopyrightSha256 })
+          if ($valid.Count -lt 1) { throw 'No exact Rust std copyright notice available' }
+          Assert-IntifaceStdlibCopyright $valid[0].FullName
+          $bad = Join-Path $env:RUNNER_TEMP 'wrong-rust-copyright.html'
+          '<p>invalid fixture</p>' | Set-Content -LiteralPath $bad -Encoding utf8
+          $rejected = $false
+          try { Assert-IntifaceStdlibCopyright $bad } catch { $rejected = $true }
+          if (!$rejected) { throw 'Substituted Rust copyright accepted' }
+          'Pinned Rust copyright accepted; substituted copyright rejected'
