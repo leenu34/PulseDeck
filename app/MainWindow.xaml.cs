@@ -736,6 +736,7 @@ internal sealed class GuidedProfileFlow
         Show(devicePanel,p.Stage==GuidedStage.Device);
         Show(startPanel,p.Stage==GuidedStage.Start);
         Show(launch,p.Stage==GuidedStage.Start);
+        launch.IsEnabled=p.Stage==GuidedStage.Start;
     }
 
     static void PaintMark(TextBlock mark,int number,string title,bool done,bool active)
