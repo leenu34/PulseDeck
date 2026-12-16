@@ -232,6 +232,128 @@ public partial class CsPane
         SaveUi(sender, e);
     }
 
+    // Presentation only: published after the existing Intiface call returns successfully.
+    // The high bits timestamp the ACK; the low ten store the requested per-mille level plus one.
+    private long uiCommandWord;
+    private long uiObservedGame, uiObservedGameNonce, uiObservedGameAt;
+    private long uiPaintedCommand = long.MinValue, uiPaintedGameNonce = long.MinValue;
+    private string? uiPaintedDevice;
+    private int uiPaintedDeviceState = -1, uiPaintedLevel = -1, uiPaintedCap = -1;
+    private int uiPaintedAccent = -1;
+    private bool uiPaintedDry, uiPaintedSettings;
+
+    private void ResetUiFeedback()
+    {
+        uiObservedGame = uiObservedGameAt = 0;
+        uiObservedGameNonce = 0;
+        ResetUiArmCap();
+        Volatile.Write(ref uiCommandWord, 0L);
+    }
+
+    private void CaptureGameEventForUi(long value)
+    {
+        uiObservedGame = value;
+        uiObservedGameAt = Environment.TickCount64;
+        ++uiObservedGameNonce;
+    }
+
+    private void CaptureSdkAckForUi(double normalized) =>
+        Volatile.Write(ref uiCommandWord, (Environment.TickCount64 << 10) | (1 + (long)Math.Round(normalized * 1000d)));
+
+    private void PaintUiFeedback(bool dry, bool connected)
+    {
+        // This is the existing 200ms UI refresh, not an output or telemetry callback.
+        bool deviceLive = PaintUiDevice(dry, connected);
+        long nonce = uiObservedGameNonce;
+        if (nonce != uiPaintedGameNonce)
+        {
+            uiPaintedGameNonce = nonce;
+            FeedbackGame.Text = FormatUiEvent(uiObservedGame);
+            FeedbackEventBadge.Text = nonce == 0 ? "" : $"Событие №{nonce}";
+        }
+        long age = Environment.TickCount64 - uiObservedGameAt;
+        int accent = nonce == 0 || !running || stopping || wasPaused ? 0 :
+            age < 240 ? 2 : age < 620 ? 1 : 0;
+        if (accent != uiPaintedAccent)
+        {
+            uiPaintedAccent = accent;
+            FeedbackEventAccent.Opacity = accent == 2 ? 1 : accent == 1 ? .55 : .22;
+        }
+
+        long command = dry ? -1 : running && !stopping && !wasPaused && deviceLive &&
+            !outputUnconfirmed ? Volatile.Read(ref uiCommandWord) : 0;
+        if (command > 0 && Environment.TickCount64 - (command >> 10) >= 900) command = 0;
+        if (command == uiPaintedCommand) return;
+        uiPaintedCommand = command;
+        FeedbackLevel.Visibility = command > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FeedbackLevel.Value = command > 0 ? ((command & 1023) - 1) / 10d : 0;
+        if (dry)
+            FeedbackCommand.Text = "Проверка, без вибрации · команда не отправляется";
+        else if (command == 0)
+            FeedbackCommand.Text = "Последняя команда: —";
+        else
+        {
+            double percent = ((command & 1023) - 1) / 10d;
+            FeedbackCommand.Text = $"Intiface подтвердил команду: {percent:0.#} %";
+        }
+    }
+    private bool PaintUiDevice(bool dry,bool connected)
+    {
+        // Read exact current SDK object identity; never reuse cached combo text,
+        // a recycled DeviceIndex, or a remembered friendly device name after loss.
+        var c = client;
+        object? pick = (running && !dry ? activeDevice : null) ??
+            (Devices.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag;
+        string? deviceName = null;
+        bool deviceLive = false;
+        if (connected && c != null && pick != null)
+        {
+            try
+            {
+                foreach (var device in c.Devices)
+                    if (ReferenceEquals(device, pick))
+                    {
+                        deviceName = device.Name;
+                        deviceLive = true;
+                        break;
+                    }
+            }
+            catch (Exception) { deviceName = null; deviceLive = false; }
+        }
+        int state = deviceLive ? 2 : connected ? 1 : 0;
+        if (state != uiPaintedDeviceState || !string.Equals(deviceName, uiPaintedDevice, StringComparison.Ordinal))
+        {
+            uiPaintedDeviceState = state;
+            uiPaintedDevice = deviceName;
+            string label = string.IsNullOrWhiteSpace(deviceName) ? "без имени" : deviceName;
+            if (label.Length > 70) label = label[..70] + "…";
+            if (label.Any(char.IsControl)) label = new string(label.Where(ch => !char.IsControl(ch)).ToArray());
+            FeedbackDevice.Text = state == 2 ? $"Устройство: {label}" :
+                state == 1 ? "Устройство: не выбрано" : "Устройство: нет связи";
+        }
+
+        int cap = EffectiveUiCap();
+        int level = (int)Math.Clamp(Math.Round(Power.Value), 0, cap);
+        if (!uiPaintedSettings || dry != uiPaintedDry || cap != uiPaintedCap || level != uiPaintedLevel)
+        {
+            uiPaintedSettings = true;
+            uiPaintedDry = dry;
+            uiPaintedCap = cap;
+            uiPaintedLevel = level;
+            FeedbackSettings.Text = dry ? "Уровень и предел не применяются при проверке" :
+                $"Настройка · уровень {level} % · предел {cap} %";
+        }
+        return deviceLive;
+    }
+
+    private void ResetUiArmCap() { } // CS2 already captures the ceiling in allowHundredThisRun.
+
+    private int EffectiveUiCap() =>
+        (int)(MotorLimit(running ? allowHundredThisRun : AllowHundred.IsChecked == true) * 100);
+
+    private static string FormatUiEvent(long game) => game < 0 ? "Событие: смерть" :
+        game > 0 ? $"Событие: урон −{game} HP" : "Событие: —";
+
     private static bool UiFault(string note) =>
         note.Contains("ошиб", StringComparison.OrdinalIgnoreCase) ||
         note.Contains("потер", StringComparison.OrdinalIgnoreCase) ||
@@ -246,7 +368,7 @@ public partial class CsPane
     {
         UpdateGuide();
         bool connected = false;
-        try { connected = client?.Connected == true; }
+        try { connected = client?.Connected == true && deviceConnection?.IsSafe != false; }
         catch (Exception) { /* A retired SDK client is treated as disconnected. */ }
         if (Diagnostics.IsExpanded)
         {
@@ -263,11 +385,15 @@ public partial class CsPane
         }
         var game = Status.Text; // Neither the player identity nor packet data goes into history.
         var link = scanning ? "Поиск устройств…" : connected ? "Intiface подключён" : "Intiface не подключён";
-        var dry = Dry.IsChecked == true;
-        var output = stopping ? "Остановка…" : !running ? (dry ? "Режим проверки" : "Вибрация ещё не включена") :
-            !dry && !connected ? "Нет связи" :
-            wasPaused ? (dry ? "Проверка · ждём игру" : "Ожидание игры") :
-            dry ? "Проверка без вибрации" : "Вибрация включена";
+        bool dry = Dry.IsChecked == true;
+        var output = outputUnconfirmed ? "Остановка не подтверждена" :
+            stopping ? "Остановка…" :
+            dry ? "Проверка, без вибрации" :
+            !running ? "Реакция выключена" :
+            !connected ? "Нет связи" :
+            wasPaused ? Status.Text == "Пауза" ? "Пауза" : "Ожидание игры" :
+            "Реакция включена";
+        PaintUiFeedback(dry, connected);
         bool changed = false;
         void Record(ref string? previous, string text)
         {
@@ -289,8 +415,8 @@ public partial class CsPane
         IntifaceState.Text = link;
         IntifaceState.Foreground = scanning ? uiWait : connected ? uiOk : uiMuted;
         OutputState.Text = output;
-        OutputState.Foreground = output == "Нет связи" ? uiError :
-            stopping || (running && wasPaused) ? uiWait : running ? uiOk : uiMuted;
+        OutputState.Foreground = outputUnconfirmed || output == "Нет связи" ? uiError :
+            stopping || (running && wasPaused) ? uiWait : running && !dry ? uiOk : uiMuted;
         Status.Foreground = UiFault(Status.Text) ? uiError :
             wasPaused || Status.Text.Contains("ожидан", StringComparison.OrdinalIgnoreCase) ||
             Status.Text.Contains("жд", StringComparison.OrdinalIgnoreCase) ? uiWait :

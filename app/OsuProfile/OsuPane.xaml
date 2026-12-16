@@ -351,6 +351,41 @@
             </WrapPanel>
           </StackPanel>
         </Border>
+        <Border Style="{StaticResource panel}" Visibility="{Binding Visibility, ElementName=GuideStartPanel}">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="3"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border x:Name="FeedbackEventAccent" Width="3" Margin="0,3,0,3" CornerRadius="2"
+                    Background="#9AB9CB" Opacity=".22" IsHitTestVisible="False"/>
+            <StackPanel Grid.Column="1" Margin="9,0,0,0">
+              <TextBlock x:Name="FeedbackDevice" FontWeight="SemiBold" FontSize="18"
+                         Text="Устройство: нет связи" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+              <TextBlock x:Name="FeedbackSettings" Style="{StaticResource hint}" Margin="0,2,0,0"
+                         Text="Уровень и предел не применяются при проверке" TextWrapping="Wrap"/>
+              <Grid Margin="0,5,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="FeedbackGame" Style="{StaticResource hint}"
+                           Text="Событие: —" TextWrapping="Wrap"/>
+                <TextBlock x:Name="FeedbackEventBadge" Grid.Column="1" Style="{StaticResource hint}"
+                           Margin="6,0,0,0" VerticalAlignment="Center"
+                           ToolTip="Номер принятого игрового события. Не число команд."/>
+              </Grid>
+              <TextBlock x:Name="FeedbackCommand" Style="{StaticResource hint}" Margin="0,2,0,0"
+                         Text="Проверка, без вибрации · команда не отправляется" TextWrapping="Wrap"
+                         ToolTip="Это запрошенный уровень команды. Intiface не измеряет физическую вибрацию."/>
+              <ProgressBar x:Name="FeedbackLevel" Minimum="0" Maximum="100" Height="4" Margin="0,4,0,0"
+                           IsIndeterminate="False" Foreground="#A1C9D0" Background="#363954"
+                           Visibility="Collapsed" Focusable="False" IsHitTestVisible="False"
+                           AutomationProperties.Name="Запрошенный уровень последней команды"/>
+            </StackPanel>
+          </Grid>
+        </Border>
+
         <Border x:Name="GuideStartPanel" Style="{StaticResource panel}" Visibility="Collapsed">
               <StackPanel>
                 <DockPanel>

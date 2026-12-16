@@ -463,6 +463,7 @@ public partial class CsPane:UserControl {
                     long issuedAt=x>0?Stopwatch.GetTimestamp():0;
                     await d.RunOutputAsync(output,deadline.Token).ConfigureAwait(false);
                     if(issuedAt!=0)Volatile.Write(ref lastPositiveSdkAckMs,Stopwatch.GetElapsedTime(issuedAt).TotalMilliseconds);
+                    if(issuedAt!=0)CaptureSdkAckForUi(x);
                 }
                 catch when(x==0 && ReferenceEquals(c,client) && ReferenceEquals(d,activeDevice)){
                     using var emergency=new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
@@ -479,6 +480,7 @@ public partial class CsPane:UserControl {
         cancel=new();running=true;wasPaused=true;hasFocusedRun=false;
         a=b=nextDeathRhythm=0;Hits.Text=Miss.Text="0";
         acceptedPulses=busyMissSamples=0;
+        ResetUiFeedback();
         lastAcceptedFrameToCommandMs=null;
         Volatile.Write(ref lastPositiveSdkAckMs,-1);
         outputReason=send==null?"Проверка без устройства":"Жду новых событий игры";
@@ -815,6 +817,7 @@ public partial class CsPane:UserControl {
         }
         if(sample.Event==CsEvent.None)return;
         bool death=sample.Event==CsEvent.Death;
+        if(!selfCheck)CaptureGameEventForUi(death?-1:sample.Damage);
         if(death)Miss.Text=(++b).ToString();
         else Hits.Text=(++a).ToString();
         if((death?Bad:Good).IsChecked!=true){outputReason="Это событие отключено";return;}

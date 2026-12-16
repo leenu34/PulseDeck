@@ -507,6 +507,7 @@ public partial class OsuPane:UserControl {
                 try{
                     await d.RunOutputAsync(DeviceOutput.Vibrate.Percent(x),deadline.Token);
                     if(x>0)latestAckMs=Stopwatch.GetElapsedTime(commandStart).TotalMilliseconds;
+                    if(x>0)CaptureSdkAckForUi(x);
                 }
                 catch when(x==0 && ReferenceEquals(c,client) && ReferenceEquals(d,activeDevice) && ConnectedToSelection()){
                     using var emergency=new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
@@ -518,6 +519,7 @@ public partial class OsuPane:UserControl {
         cancel=new();running=true;clock=null;mapKey=null;wasPaused=resumeBaseline=false;last=null;a=b=0;Hits.Text=Miss.Text="0";
         lowHpWithNoFail=false;lowHpMovingSamples=0;
         acceptedPulses=busyMissSamples=stationaryMissSamples=0;
+        ResetUiFeedback();
         outputReason=send==null?"Проверка без устройства":"Жду новых событий игры";
         Footer.Text=send==null?"Проверка без вибрации. Сыграй карту в lazer.":"Реакция включена. Для остановки вернись сюда и нажми Esc.";
         LockControls();
@@ -800,6 +802,11 @@ public partial class OsuPane:UserControl {
         }
         // Delayed judgements can land on the first advancing frame after a pause.
         if(resumeBaseline){resumeBaseline=false;return;}
+        if(!preview){
+            int eventHits=hits-v.hits,eventMisses=miss-v.misses;
+            if(eventHits>0||eventMisses>0)
+                CaptureGameEventForUi(((long)eventHits<<32)|(uint)eventMisses);
+        }
         if(diagnostic){
             int newHits=hits-v.hits,newMisses=miss-v.misses;
             a=(int)Math.Min(int.MaxValue,(long)a+newHits);
