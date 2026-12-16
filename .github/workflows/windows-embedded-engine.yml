@@ -1,4 +1,4 @@
-name: Windows embedded Intiface Engine validation
+name: Intiface linked-library evidence only
 
 on:
   workflow_dispatch:
@@ -31,6 +31,7 @@ concurrency:
 
 jobs:
   engine-windows:
+    if: github.ref == 'refs/heads/check/intiface-link-evidence' && inputs.mode == 'locked' && inputs.license_evidence == true
     runs-on: windows-2022
     timeout-minutes: 42
     env:
@@ -52,18 +53,16 @@ jobs:
       - name: Resolve and/or build the authenticated fork
         shell: pwsh
         env:
-          ENGINE_MODE: ${{ inputs.mode }}
-          ENGINE_REVIEW_COMPILE: ${{ inputs.review_compile }}
-          ENGINE_LICENSE_EVIDENCE: ${{ inputs.license_evidence }}
+          ENGINE_MODE: locked
+          ENGINE_REVIEW_COMPILE: 'true'
+          ENGINE_LICENSE_EVIDENCE: 'true'
         run: |
           ./engine/embedded/rust-fork/Build-HostedWindows.ps1 -Mode $env:ENGINE_MODE -ReviewCompile:($env:ENGINE_REVIEW_COMPILE -eq 'true') -LicenseEvidence:($env:ENGINE_LICENSE_EVIDENCE -eq 'true')
       - name: Install .NET for the locked candidate smoke fixture
-        if: "success() && inputs.mode == 'locked'"
         uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
         with:
           dotnet-version: '10.0.203'
       - name: Exercise packaged PulseDeck without Central or hardware
-        if: "success() && inputs.mode == 'locked'"
         shell: pwsh
         env:
           DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -85,19 +84,13 @@ jobs:
           Copy-Item -LiteralPath $bin -Destination (Join-Path $engineDir 'PulseDeck-IntifaceEngine.exe')
           $appDigest = (Get-FileHash -LiteralPath (Join-Path $probeRoot 'PulseDeck.exe') -Algorithm SHA256).Hash
           ./qa/Test-BundledIntiface.ps1 -PackageRoot $probeRoot -ExpectedEngineSha256 $digest -ExpectedAppSha256 $appDigest
-      - name: Upload lock and review evidence (no executable)
-        if: "always() && !cancelled()"
+      - name: Summarize linked libraries without recording local paths
+        shell: pwsh
+        run: python tools/Collect-IntifaceLinkSummary.py
+      - name: Upload the evidence summary only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: embedded-engine-lock-review-${{ github.run_id }}
-          path: engine-ci-output/review/
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Upload locked Windows binary for internal candidate review only
-        if: "success() && inputs.mode == 'locked'"
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: embedded-engine-locked-candidate-${{ github.run_id }}
-          path: engine-ci-output/locked-candidate/
+          name: intiface-link-summary-${{ github.run_id }}
+          path: engine-ci-output/link-summary.json
           if-no-files-found: error
           retention-days: 7
