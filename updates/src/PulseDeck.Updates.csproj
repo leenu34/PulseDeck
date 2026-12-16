@@ -1,7 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
-  <PropertyGroup Condition="'$(PulseDeckOtaWpfFixture)' == 'true'">
+  <!-- An environment value is never sufficient. Only an explicit MSBuild global -p: override survives. -->
+  <PropertyGroup>
+    <PulseDeckReleaseOtaEnabled>false</PulseDeckReleaseOtaEnabled>
+    <PulseDeckOtaWpfFixture>false</PulseDeckOtaWpfFixture>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(PulseDeckOtaWpfFixture)' == 'true' and '$(PulseDeckReleaseOtaEnabled)' != 'true'">
     <DefineConstants>$(DefineConstants);PULSEDECK_OTA_WPF_FIXTURE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(PulseDeckReleaseOtaEnabled)' == 'true' and '$(PulseDeckOtaWpfFixture)' != 'true' and '$(Configuration)' == 'Release'">
+    <DefineConstants>$(DefineConstants);PULSEDECK_RELEASE_OTA</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PulseDeckReleaseOtaEnabled)' == 'true' and '$(PulseDeckOtaWpfFixture)' != 'true' and '$(Configuration)' == 'Release'">
+    <AssemblyMetadata Include="PulseDeck.ReleaseOta" Value="v1" />
+  </ItemGroup>
+  <Target Name="ValidatePulseDeckOtaTrustModes" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(PulseDeckReleaseOtaEnabled)' == 'true' and '$(PulseDeckOtaWpfFixture)' == 'true'"
+      Text="PulseDeck release OTA cannot be built with hosted fixture trust." />
+    <Error Condition="'$(PulseDeckReleaseOtaEnabled)' == 'true' and '$(Configuration)' != 'Release'"
+      Text="PulseDeck release OTA requires the Release configuration." />
+    <Error Condition="'$(PulseDeckReleaseOtaEnabled)' != 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])PULSEDECK_RELEASE_OTA([;,\s]|$)'))"
+      Text="Do not inject the release OTA symbol directly. Use the reviewed release build property." />
+    <Error Condition="'$(PulseDeckOtaWpfFixture)' != 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])PULSEDECK_OTA_WPF_FIXTURE([;,\s]|$)'))"
+      Text="Do not inject fixture trust into a normal PulseDeck build." />
+  </Target>
   <ItemGroup><InternalsVisibleTo Include="ReleaseTool"/><InternalsVisibleTo Include="UpdateTests"/></ItemGroup>
 </Project>

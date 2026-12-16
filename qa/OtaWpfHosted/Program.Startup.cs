@@ -1,4 +1,6 @@
 using System.IO;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using PulseDeck.Updates;
 
 internal static partial class Program
@@ -119,8 +121,11 @@ internal static partial class Program
                 !HasSignal(signals, "shortcut-fallback"), "Verified successor did not become the sole window.");
             await WaitGone(ready!.Pid, candidateExe, token);
             Need(Hash(candidateExe) == newHash, "Accepted successor bytes changed.");
+            string retirement = await ReadShortcutCacheResult(signals, oldPid, token);
+            LogObserved(name, "shortcut cache", retirement);
             Need(knownCaches.SetEquals(SnapshotStartupCaches(fixtureCase)) && Hash(sentinel!) == sentinelHash,
                 "Forwarded startup did not retire only its owned cache after both processes exited.");
+            Need(retirement == "DispositionSetForAll", "Shortcut cache did not confirm full retirement.");
         }
         else
         {
@@ -134,6 +139,28 @@ internal static partial class Program
             !Directory.EnumerateFileSystemEntries(feed).Any(),
             "Opening the old shortcut changed the old binary, accepted floor, or offline feed.");
         Console.WriteLine("PASS " + name + " with no feed available");
+    }
+
+    static async Task<string> ReadShortcutCacheResult(string signals, int oldPid, CancellationToken token)
+    {
+        // This marker is written atomically by the old process before it exits.
+        string file = Path.Combine(signals, "shortcut-cache.json");
+        Need(File.Exists(file), "Missing shortcut cache retirement marker.");
+        RegularFile(file);
+        Need(new FileInfo(file).Length is > 0 and <= 512, "Malformed shortcut cache marker size.");
+        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(file, token));
+        var marker = document.RootElement;
+        string result = marker.GetProperty("outcome").GetString() ?? "";
+        Need(marker.EnumerateObject().Count() == 3 && marker.GetProperty("pid").GetInt32() == oldPid &&
+            marker.GetProperty("version").GetString() == OldVersion,
+            "Cache retirement marker was not from the exact old supervisor.");
+        const string known = @"\A(?:NotAttempted|ChildExitUnconfirmed|ProcessStateUnconfirmed|CleanupBudget|" +
+            @"PreflightBudget|DispositionSetForAll|ChildVolumeChanged|ChildNameInvalid|ChildHardLink|" +
+            @"RootIdentityChanged|ManagedGuard[0-9]{1,5}|(?:Root|Child)(?:(?:Disposition|Pin|Attributes|FileId|" +
+            @"SecurityInfo)[0-9]{1,10}|NotDisk|ReparseOrDevice|PathChanged|SecurityDescriptorSize|" +
+            @"AdminGroupOwner|UnknownOwner|DaclState|DaclPrincipal))\z";
+        Need(Regex.IsMatch(result, known, RegexOptions.CultureInvariant), "Unexpected shortcut cache retirement code.");
+        return result;
     }
 
     static System.Diagnostics.Process? TryOpenShortcutChild(int pid, string expectedPath)

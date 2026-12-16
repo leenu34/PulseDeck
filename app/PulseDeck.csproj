@@ -13,6 +13,11 @@
     <NuGetAudit>false</NuGetAudit>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
+    <!-- Intentionally overrides ambient/local values. Only an explicit MSBuild
+         global property (e.g. -p:PulseDeckReleaseOtaEnabled=true) survives. -->
+    <PulseDeckReleaseOtaEnabled>false</PulseDeckReleaseOtaEnabled>
+    <PulseDeckOtaWpfFixture>false</PulseDeckOtaWpfFixture>
+    <PulseDeckEnableEngineProbe>false</PulseDeckEnableEngineProbe>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Buttplug" Version="5.0.1" />
@@ -25,6 +30,24 @@
     <Compile Include="..\updates\waiter\SignedCandidateBoundary.cs" Link="UpdateWaiter\SignedCandidateBoundary.cs" />
     <Compile Include="..\updates\waiter\RestartAfterExitAdapter.cs" Link="UpdateWaiter\RestartAfterExitAdapter.cs" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(PulseDeckReleaseOtaEnabled)' == 'true'">
+    <DefineConstants>$(DefineConstants);PULSEDECK_RELEASE_OTA</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PulseDeckReleaseOtaEnabled)' == 'true'">
+    <AssemblyMetadata Include="PulseDeck.ReleaseOta" Value="v1" />
+  </ItemGroup>
+  <Target Name="ValidatePulseDeckReleaseOta" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(PulseDeckReleaseOtaEnabled)' == 'true' and '$(Configuration)' != 'Release'"
+           Text="PulseDeck production OTA requires a Release build." />
+    <Error Condition="'$(PulseDeckReleaseOtaEnabled)' == 'true' and ('$(PulseDeckOtaWpfFixture)' == 'true' or '$(PulseDeckEnableEngineProbe)' == 'true')"
+           Text="PulseDeck production OTA cannot be combined with any hosted fixture or engine probe." />
+    <Error Condition="'$(PulseDeckReleaseOtaEnabled)' != 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])PULSEDECK_RELEASE_OTA([;,\s]|$)'))"
+           Text="Do not inject the release OTA symbol directly. Use the reviewed release build property." />
+    <Error Condition="'$(PulseDeckOtaWpfFixture)' != 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])PULSEDECK_OTA_WPF_FIXTURE([;,\s]|$)'))"
+           Text="Do not inject hosted OTA fixture code into a normal PulseDeck build." />
+    <Error Condition="'$(PulseDeckEnableEngineProbe)' != 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])PULSEDECK_CI_ENGINE_PROBE([;,\s]|$)'))"
+           Text="Do not inject the hosted engine probe into a normal PulseDeck build." />
+  </Target>
   <PropertyGroup Condition="'$(PulseDeckOtaWpfFixture)' == 'true'">
     <DefineConstants>$(DefineConstants);PULSEDECK_OTA_WPF_FIXTURE</DefineConstants>
   </PropertyGroup>

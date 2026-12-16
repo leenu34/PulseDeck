@@ -76,7 +76,7 @@ internal sealed class UpdateOtaFixture
     internal void WriteSignal(string signal,string outcome)
     {
         if(signal is not ("old" or "waiter" or "candidate-attempt" or "candidate" or "recovery" or "floor-attempt" or
-            "shortcut" or "shortcut-fallback" or "shortcut-candidate-attempt" or "shortcut-candidate"))
+            "shortcut" or "shortcut-fallback" or "shortcut-candidate-attempt" or "shortcut-candidate" or "shortcut-cache"))
             throw new InvalidDataException("Unknown fixture signal.");
         var file=Path.Combine(CheckDirectory(Signals),signal+".json");
         string pending=file+".new";

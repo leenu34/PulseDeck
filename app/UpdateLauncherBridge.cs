@@ -5,6 +5,10 @@ using System.Security.Cryptography;
 using PulseDeck.Updates;
 using PulseDeck.Waiter;
 
+#if PULSEDECK_RELEASE_OTA && (PULSEDECK_OTA_WPF_FIXTURE || PULSEDECK_CI_ENGINE_PROBE)
+#error Production OTA cannot contain hosted fixture or engine probe code.
+#endif
+
 namespace PulseDeck;
 
 internal enum StartupForwardOutcome
@@ -17,11 +21,16 @@ internal enum StartupForwardOutcome
 // verified. This is intentionally separate from presence of a public key.
 internal static class UpdateLauncherBridge
 {
+#if PULSEDECK_RELEASE_OTA
+    // An injected DefineConstants value alone cannot enable runtime release behavior.
+    static readonly bool RestartDeploymentApproved=typeof(App).Assembly
+        .GetCustomAttributes<AssemblyMetadataAttribute>().Any(x=>x.Key=="PulseDeck.ReleaseOta"&&x.Value=="v1");
+#else
+    const bool RestartDeploymentApproved=false;
+#endif
     internal static bool ProductionReady=>RestartDeploymentApproved&&PortableUpdateTrust.ProductionConfigured;
-    static bool RestartDeploymentApproved=>false;
-    // Keep this separate: normal forwarding needs verified isolated runtime files
-    // and a bounded private extraction lifecycle, in addition to validated OTA.
-    internal static bool StartupForwardingEnabled=>false;
+    internal static bool StartupForwardingEnabled=>ProductionReady;
+    internal const string ManualRecoveryArgument="--open-previous";
     const string StartupGateName=@"Local\PulseDeck.StartupForward.v1";
 
     internal static string CompiledVersion()
@@ -38,6 +47,36 @@ internal static class UpdateLauncherBridge
         RequireActualExecutable();
         var updater=PortableUpdateTrust.TryCreate(CompiledVersion(),AppContext.BaseDirectory);
         return updater==null?null:new PortableRestartTransport(updater);
+    }
+
+    internal static async Task<StartupForwardOutcome> TryForwardNormalStartupAsync(CancellationToken token)
+    {
+        if(!StartupForwardingEnabled)return StartupForwardOutcome.NoAcceptedSibling;
+        PortableUpdateCoordinator? coordinator;
+        try
+        {
+            RequireActualExecutable();
+            coordinator=PortableUpdateTrust.TryCreate(CompiledVersion(),AppContext.BaseDirectory);
+        }
+        catch
+        {
+            // No child was attempted. An unsupported installation location
+            // must not break opening the current, already installed app.
+            return StartupForwardOutcome.NoAcceptedSibling;
+        }
+        if(coordinator==null)return StartupForwardOutcome.NoAcceptedSibling;
+        using(coordinator)return await TryForwardAcceptedStartupAsync(coordinator,token);
+    }
+
+    internal static UpdateWindowGate? TryAcquireRecoveryWindow()
+    {
+        if(!StartupForwardingEnabled)return null;
+        using var transition=UpdateWindowGate.TryAcquire(StartupGateName);
+        if(transition==null||!SignedCandidateBoundary.GamesAndLegacyClosed())return null;
+        var gui=UpdateWindowGate.TryAcquire(UpdateWindowGate.GuiName);
+        if(gui==null)return null;
+        if(SignedCandidateBoundary.GamesAndLegacyClosed())return gui;
+        gui.Dispose();return null;
     }
 
     internal static async Task<RestartOutcome> RunWaiterAsync(CancellationToken token)
@@ -94,7 +133,6 @@ internal static class UpdateLauncherBridge
         {
             using var forwarding=UpdateWindowGate.TryAcquire(StartupGateName);
             if(forwarding==null)return StartupForwardOutcome.ExistingWindow;
-            if(!SignedCandidateBoundary.GamesAndLegacyClosed())return StartupForwardOutcome.Unsafe;
             if(!SignedCandidateBoundary.WindowMutexFree())return StartupForwardOutcome.ExistingWindow;
             token.ThrowIfCancellationRequested();
 
@@ -102,7 +140,11 @@ internal static class UpdateLauncherBridge
             // No feed request, no staging, and no unsigned versions from command line.
             using var installed=await coordinator.TryAcquireAcceptedStartupAsync(token);
             token.ThrowIfCancellationRequested();
-            if(installed==null)return CanOpenOlder(StartupForwardOutcome.NoAcceptedSibling);
+            // Without a verified newer sibling, retain normal current-version
+            // startup, including opening the companion while a game is already on.
+            if(installed==null)return SignedCandidateBoundary.WindowMutexFree()?
+                StartupForwardOutcome.NoAcceptedSibling:StartupForwardOutcome.ExistingWindow;
+            if(!SignedCandidateBoundary.GamesAndLegacyClosed())return StartupForwardOutcome.Unsafe;
             string old=RequireActualExecutable();
             string candidateFolder=Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(old)!)!,
                 "PulseDeck-v"+installed.Version);
@@ -165,6 +207,11 @@ internal static class UpdateLauncherBridge
                 forwarding.Dispose();
                 // The startup timeout ends at READY, not at closing the new app.
                 await child.WaitForExitAsync(CancellationToken.None);
+#if PULSEDECK_OTA_WPF_FIXTURE
+                cache.Dispose();
+                if(UpdateOtaFixture.TryCurrent() is {IsOld:true} startupFixture)
+                    startupFixture.WriteSignal("shortcut-cache",cache.HostedRetirementStatus);
+#endif
                 return StartupForwardOutcome.Forwarded;
             }
             if(token.IsCancellationRequested)return StartupForwardOutcome.Unsafe;

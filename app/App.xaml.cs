@@ -89,6 +89,14 @@ public partial class App : Application
             await OpenAuthenticatedCandidateAsync(forwardedStartup);
             return;
         }
+        if(args.Length==1&&args[0]==UpdateLauncherBridge.ManualRecoveryArgument)
+        {
+            if(!UpdateLauncherBridge.StartupForwardingEnabled){Shutdown(2);return;}
+            // Explicitly reopen this image; never reset the accepted floor,
+            // install a lower release, or reuse an unsigned update package.
+            OpenNormalWindow(recovery:true);
+            return;
+        }
         if(args.Length!=0)
         {
             if(args.Length is not (2 or 3)||args[0]!="--check"||
@@ -122,10 +130,39 @@ public partial class App : Application
             catch{Shutdown(3);}
             return;
         }
+        if(UpdateLauncherBridge.StartupForwardingEnabled)
+        {
+            try
+            {
+                // Receipt and current sibling are checked locally. Neither this
+                // route nor opening the dashboard fetches the signed feed.
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var outcome=await UpdateLauncherBridge.TryForwardNormalStartupAsync(timeout.Token);
+                switch(outcome)
+                {
+                    case StartupForwardOutcome.Forwarded:
+                    case StartupForwardOutcome.ExistingWindow:
+                        Shutdown(0);return;
+                    case StartupForwardOutcome.NoAcceptedSibling:
+                        OpenNormalWindow();return;
+                    case StartupForwardOutcome.PreviousMayStart:
+                        OpenNormalWindow(recovery:true);return;
+                    default:
+                        Shutdown(4);return;
+                }
+            }
+            catch{Shutdown(4);return;}
+        }
+        OpenNormalWindow();
+    }
+
+    void OpenNormalWindow(bool recovery=false)
+    {
         try
         {
-            windowGate=UpdateWindowGate.TryAcquire(UpdateWindowGate.GuiName);
-            if(windowGate==null){Shutdown(0);return;}
+            windowGate=recovery?UpdateLauncherBridge.TryAcquireRecoveryWindow():
+                UpdateWindowGate.TryAcquire(UpdateWindowGate.GuiName);
+            if(windowGate==null){Shutdown(recovery?4:0);return;}
             var main=CreateGui();
             MainWindow=main;
             ShutdownMode=ShutdownMode.OnMainWindowClose;
@@ -221,7 +258,7 @@ public partial class App : Application
             if(windowGate==null||!SignedCandidateBoundary.GamesAndLegacyClosed()){Shutdown(4);return;}
             var main=CreateGui();
             MainWindow=main;
-            HideHostedFixture(main);
+            HidePendingWindow(main);
             var rendered=WindowRendered(main);
             main.Show();
             if(!await rendered.WaitAsync(TimeSpan.FromSeconds(8))||!main.IsVisible)
@@ -232,14 +269,15 @@ public partial class App : Application
         catch{Shutdown(4);}
     }
 
-    static void HideHostedFixture(Window window)
+#endif
+
+    static void HidePendingWindow(Window window)
     {
         window.ShowActivated=false;
         window.ShowInTaskbar=false;
         window.Opacity=0;
         window.IsEnabled=false;
     }
-#endif
 
     static Task<bool> WindowRendered(Window window)
     {
@@ -280,10 +318,11 @@ public partial class App : Application
             MainWindow=main;
 #if PULSEDECK_OTA_WPF_FIXTURE
             var fixture=UpdateOtaFixture.TryCurrent();
-            if(fixture!=null)HideHostedFixture(main);
 #endif
+            // Render without presenting or accepting input before the private
+            // writer authenticates the result and acknowledges it.
+            HidePendingWindow(main);
             var rendered=WindowRendered(main);
-            main.IsEnabled=false;
             main.Show();
             if(!await rendered.WaitAsync(limit.Token)||!main.IsVisible)
             {Shutdown(4);return;}
@@ -306,6 +345,8 @@ public partial class App : Application
             }
 #endif
             ShutdownMode=ShutdownMode.OnMainWindowClose;
+            main.ShowInTaskbar=true;
+            main.Opacity=1;
             main.IsEnabled=true;
         }
         catch{Shutdown(4);}
