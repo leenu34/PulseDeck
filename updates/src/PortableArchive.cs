@@ -24,12 +24,66 @@ public static class PortableArchive
         "Info/tosu-LGPL.txt",
         "Info/tosu-source.zip"
     };
-    static readonly HashSet<string> UpdateSourceNames = new(StringComparer.Ordinal)
+    // The optional engine is a closed, indivisible set from tools/IntifaceSeal.ps1.
+    // The publisher signature authenticates the whole archive; the app separately pins the native image.
+    static readonly Dictionary<string,long> EngineFiles = new(StringComparer.Ordinal)
     {
-        "Info/src/updates/src/Manifest.cs", "Info/src/updates/src/ReleaseFeed.cs", "Info/src/updates/src/UpdateVersion.cs",
-        "Info/src/updates/src/PortableArchive.cs", "Info/src/updates/src/PortablePaths.cs",
-        "Info/src/updates/src/PortableUpdateCoordinator.cs", "Info/src/updates/src/PortableUpdateTrust.cs",
-        "Info/src/updates/src/PulseDeck.Updates.csproj"
+        ["engine/intiface/PulseDeck-IntifaceEngine.exe"] = 64L * 1024 * 1024,
+        ["Info/intiface/engine.json"] = 8L * 1024,
+        ["Info/intiface/LICENSE.txt"] = 64L * 1024,
+        ["Info/intiface/THIRD-PARTY-NOTICES.txt"] = 2L * 1024 * 1024
+    };
+
+    // Mirror the explicit portable source set in tools/Pack.ps1. New source files
+    // require a deliberate update rather than inheriting permission by suffix.
+    static readonly HashSet<string> SourceFiles = new(StringComparer.Ordinal)
+    {
+        "Info/src/app/App.xaml",
+        "Info/src/app/App.xaml.cs",
+        "Info/src/app/MainWindow.xaml",
+        "Info/src/app/MainWindow.xaml.cs",
+        "Info/src/app/MainWindow.Devices.cs",
+        "Info/src/app/DevicePanelController.cs",
+        "Info/src/app/PulseDeck.csproj",
+        "Info/src/app/CsProfile/CsGsi.cs",
+        "Info/src/app/CsProfile/CsPane.Ui.cs",
+        "Info/src/app/CsProfile/CsPane.xaml",
+        "Info/src/app/CsProfile/CsPane.xaml.cs",
+        "Info/src/app/CsProfile/CsSetup.cs",
+        "Info/src/app/OsuProfile/OsuJudgements.cs",
+        "Info/src/app/OsuProfile/OsuPane.Ui.cs",
+        "Info/src/app/OsuProfile/OsuPane.xaml",
+        "Info/src/app/OsuProfile/OsuPane.xaml.cs",
+        "Info/src/app/OsuProfile/OsuPlayback.cs",
+        "Info/src/app/OsuProfile/OsuPolling.cs",
+        "Info/src/app/Session/LegacyGuard.cs",
+        "Info/src/app/Session/ProfileRegistry.cs",
+        "Info/src/app/Session/ProfileSessionHost.cs",
+        "Info/src/app/UpdateLauncherBridge.cs",
+        "Info/src/app/UpdateReady.cs",
+        "Info/src/app/UpdateRestart.cs",
+        "Info/src/updates/waiter/Grant.cs",
+        "Info/src/updates/waiter/OriginalHandle.cs",
+        "Info/src/updates/waiter/WaiterHost.cs",
+        "Info/src/updates/waiter/SignedCandidateBoundary.cs",
+        "Info/src/updates/waiter/RestartAfterExitAdapter.cs",
+        "Info/src/updates/src/Manifest.cs",
+        "Info/src/updates/src/PortableArchive.cs",
+        "Info/src/updates/src/PortablePaths.cs",
+        "Info/src/updates/src/PortableUpdateCoordinator.cs",
+        "Info/src/updates/src/PortableUpdateTrust.cs",
+        "Info/src/updates/src/PulseDeck.Updates.csproj",
+        "Info/src/updates/src/ReleaseFeed.cs",
+        "Info/src/updates/src/UpdateVersion.cs",
+        "Info/src/app/Session/DeviceBackend.cs",
+        "Info/src/engine/embedded/src/AuthenticatedWindowsHost.cs",
+        "Info/src/engine/embedded/src/EngineCoordinator.cs",
+        "Info/src/engine/embedded/src/WindowsEngineHost.cs",
+        "Info/src/engine/embedded/src/PulseDeck.EmbeddedEngine.csproj",
+        "Info/src/engine/embedded/client-auth/src/AuthenticatedEngineConnector.cs",
+        "Info/src/engine/embedded/client-auth/src/AuthorizationHandler.cs",
+        "Info/src/engine/embedded/client-auth/src/EngineSecret.cs",
+        "Info/src/engine/embedded/client-auth/src/PulseDeck.EmbeddedClient.csproj",
     };
 
     internal sealed record Entry(string Relative, ZipArchiveEntry Zip);
@@ -121,6 +175,8 @@ public static class PortableArchive
             hit.Add(rel);
         }
         Require(Required.IsSubsetOf(hit), "Missing launcher or tosu files");
+        int engineCount = EngineFiles.Keys.Count(hit.Contains);
+        Require(engineCount == 0 || engineCount == EngineFiles.Count, "Incomplete embedded Intiface package");
         var dirs = paths.Values.Where(p => p.Directory).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
         foreach (var dir in dirs)
             Require(hit.Any(f => f.StartsWith(dir + "/", StringComparison.Ordinal)), "Unexpected empty directory");
@@ -144,15 +200,7 @@ public static class PortableArchive
         if (rel == "Info/tosu-source.zip") return 64L * 1024 * 1024;
         if (Notices.Contains(rel)) return 8L * 1024 * 1024;
         if (rel is OsuEnv or "Прочитай.txt") return 128L * 1024;
-        if (UpdateSourceNames.Contains(rel) || AppSource(rel)) return 2L * 1024 * 1024;
-        return 0;
-    }
-
-    static bool AppSource(string path)
-    {
-        if (!path.StartsWith("Info/src/app/", StringComparison.Ordinal) ||
-            Path.GetExtension(path) is not (".cs" or ".xaml" or ".csproj")) return false;
-        return path.Split('/').All(p => !p.Equals("bin", StringComparison.OrdinalIgnoreCase)
-            && !p.Equals("obj", StringComparison.OrdinalIgnoreCase));
+        if (EngineFiles.TryGetValue(rel, out long engineLimit)) return engineLimit;
+        return SourceFiles.Contains(rel) ? 2L * 1024 * 1024 : 0;
     }
 }

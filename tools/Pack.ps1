@@ -18,7 +18,7 @@
   "updates" offline preview. It does not configure or enable a release feed.
   -WithEmbeddedSource adds the reviewed embedded-engine bridge source; without
   a seal the app remains external-only. A reviewed seal is optional and only
-  accepted on Windows GitHub-hosted CI. Never enables the hardware test probe.
+  accepted on Windows GitHub-hosted CI. Neither the hardware probe nor the OTA fixture is enabled.
   No package feeds, downloads, game launch, device I/O, signing or publishing.
   Build outputs and screenshots are written under release/ inside the checkout.
 #>
@@ -266,8 +266,8 @@ try {
         '-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:DebugType=none',
         '-p:DebugSymbols=false','-p:NuGetAudit=false','-p:UseSharedCompilation=false','-p:Configuration=Release',
         '-p:Deterministic=true',"-p:PathMap=$src=/_/src",'-p:IncludeSourceRevisionInInformationalVersion=false')
-    # Neither a machine env var nor a neighbouring file can enable a production engine pin or test probe.
-    $opts += '-p:PulseDeckEnableEngineProbe=false'
+    # Embedded identity comes from the approved seal; official packages exclude both CI-only modes.
+    $opts += @('-p:PulseDeckEnableEngineProbe=false', '-p:PulseDeckOtaWpfFixture=false')
     if ($embeddedSeal) {
         $opts += "-p:PulseDeckIntifaceForkSha256=$($embeddedSeal.EngineSha256)"
         $opts += "-p:PulseDeckIntifaceForkLength=$($embeddedSeal.EngineBytes.ToString([Globalization.CultureInfo]::InvariantCulture))"

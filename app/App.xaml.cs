@@ -11,9 +11,19 @@ public partial class App : Application
     UpdateWindowGate? windowGate;
     PortableRestartTransport? updateTransport;
     readonly UpdateExitFence updateExitFence=new();
+#if PULSEDECK_OTA_WPF_FIXTURE
+    UpdateOtaFixture? oldFixture;
+    RestartOutcome oldFixtureOutcome=RestartOutcome.PreparationFailed;
+#endif
 
     internal void LatchUnconfirmedUpdateRelease()=>updateExitFence.Latch();
-    internal void ConfirmReleasedUpdateShutdown()=>updateExitFence.Confirm();
+    internal void ConfirmReleasedUpdateShutdown()
+    {
+        updateExitFence.Confirm();
+#if PULSEDECK_OTA_WPF_FIXTURE
+        if(oldFixture!=null)oldFixtureOutcome=RestartOutcome.WaitingForOriginal;
+#endif
+    }
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -33,13 +43,31 @@ public partial class App : Application
             return;
         }
 #endif
+#if PULSEDECK_OTA_WPF_FIXTURE
+        if(args.Length==1&&args[0] is UpdateOtaFixture.OldAction or UpdateOtaFixture.RecoveryAction)
+        {
+            if(UpdateOtaFixture.TryCurrent() is not {IsOld:true} fixture)
+            {Shutdown(2);return;}
+            if(args[0]==UpdateOtaFixture.OldAction)await RunHostedOldAsync(fixture);
+            else await RunHostedRecoveryAsync(fixture);
+            return;
+        }
+#endif
         if(args.Length==1&&args[0]==WaiterHost.Argument)
         {
+#if PULSEDECK_OTA_WPF_FIXTURE
+            var fixture=UpdateOtaFixture.TryCurrent();
+            if(!UpdateLauncherBridge.ProductionReady&&fixture?.IsOld!=true){Shutdown(2);return;}
+#else
             if(!UpdateLauncherBridge.ProductionReady){Shutdown(2);return;}
+#endif
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));
             try
             {
                 var ready=await UpdateLauncherBridge.RunWaiterAsync(timeout.Token);
+#if PULSEDECK_OTA_WPF_FIXTURE
+                if(fixture?.IsOld==true)fixture.WriteSignal("waiter",ready.ToString());
+#endif
                 Shutdown(ready==RestartOutcome.CandidateStarted?0:4);
             }
             catch{Shutdown(4);}
@@ -47,7 +75,12 @@ public partial class App : Application
         }
         if(args.Length==1&&args[0]==UpdateReadyChannel.CandidateArgument)
         {
+#if PULSEDECK_OTA_WPF_FIXTURE
+            var fixture=UpdateOtaFixture.TryCurrent();
+            if(!UpdateLauncherBridge.ProductionReady&&(fixture==null||fixture.IsOld)){Shutdown(2);return;}
+#else
             if(!UpdateLauncherBridge.ProductionReady){Shutdown(2);return;}
+#endif
             await OpenAuthenticatedCandidateAsync();
             return;
         }
@@ -129,6 +162,72 @@ public partial class App : Application
     }
 #endif
 
+#if PULSEDECK_OTA_WPF_FIXTURE
+    async Task RunHostedOldAsync(UpdateOtaFixture fixture)
+    {
+        oldFixture=fixture;
+        try
+        {
+            if(!UpdateLauncherBridge.NoOpenLegacyOrGame()){oldFixtureOutcome=RestartOutcome.NotIdle;Shutdown(4);return;}
+            windowGate=UpdateWindowGate.TryAcquire(UpdateWindowGate.GuiName);
+            if(windowGate==null){Shutdown(4);return;}
+            updateTransport=PortableRestartTransport.ForHostedFixture(fixture);
+            var main=new MainWindow(false,"osu",updateTransport);
+            MainWindow=main;
+            ShutdownMode=ShutdownMode.OnMainWindowClose;
+            // Do not show the old window. Exercise the exact WPF routed update
+            // buttons in a disposable hosted session; no keyboard/mouse automation.
+            var result=new TaskCompletionSource<RestartOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+            main.HostedUpdateFinished+=value=>result.TrySetResult(value);
+            main.Closed+=(_,_)=>{if(!Dispatcher.HasShutdownStarted)_=Dispatcher.BeginInvoke(new Action(()=>Shutdown()));};
+            main.UpdateButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            if(!main.UpdateAction.IsEnabled){Shutdown(4);return;}
+            main.UpdateAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            var outcome=await result.Task.WaitAsync(TimeSpan.FromMinutes(3));
+            oldFixtureOutcome=outcome;
+            if(outcome!=RestartOutcome.WaitingForOriginal)Shutdown(4);
+            // Real app Dispatcher schedules Close, never a fixture-forced process exit.
+        }
+        catch{Shutdown(4);}
+    }
+
+    async Task RunHostedRecoveryAsync(UpdateOtaFixture fixture)
+    {
+        try
+        {
+            if(!UpdateLauncherBridge.NoOpenLegacyOrGame()){Shutdown(4);return;}
+            windowGate=UpdateWindowGate.TryAcquire(UpdateWindowGate.GuiName);
+            if(windowGate==null){Shutdown(4);return;}
+            var main=CreateGui();
+            MainWindow=main;
+            HideHostedFixture(main);
+            var rendered=WindowRendered(main);
+            main.Show();
+            if(!await rendered.WaitAsync(TimeSpan.FromSeconds(8))||!main.IsVisible)
+            {Shutdown(4);return;}
+            fixture.WriteSignal("recovery","Rendered");
+            Shutdown(0);
+        }
+        catch{Shutdown(4);}
+    }
+
+    static void HideHostedFixture(Window window)
+    {
+        window.ShowActivated=false;
+        window.ShowInTaskbar=false;
+        window.Opacity=0;
+        window.IsEnabled=false;
+    }
+#endif
+
+    static Task<bool> WindowRendered(Window window)
+    {
+        var rendered=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.ContentRendered+=(_,_)=>rendered.TrySetResult(true);
+        window.Closed+=(_,_)=>rendered.TrySetResult(false);
+        return rendered.Task;
+    }
+
     MainWindow CreateGui()
     {
         // A bad or no-longer-applicable update environment must not break normal startup.
@@ -152,14 +251,33 @@ public partial class App : Application
             if(windowGate==null){Shutdown(4);return;}
             var main=CreateGui();
             MainWindow=main;
-            var rendered=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            main.ContentRendered+=(_,_)=>rendered.TrySetResult(true);
-            main.Closed+=(_,_)=>rendered.TrySetResult(false);
+#if PULSEDECK_OTA_WPF_FIXTURE
+            var fixture=UpdateOtaFixture.TryCurrent();
+            if(fixture!=null)HideHostedFixture(main);
+#endif
+            var rendered=WindowRendered(main);
             main.IsEnabled=false;
             main.Show();
-            if(!await rendered.Task.WaitAsync(limit.Token)||!main.IsVisible||
-                !await ready.ConfirmAfterRenderAsync(true,windowGate,TimeSpan.FromSeconds(4),limit.Token))
+            if(!await rendered.WaitAsync(limit.Token)||!main.IsVisible)
             {Shutdown(4);return;}
+#if PULSEDECK_OTA_WPF_FIXTURE
+            if(fixture!=null)
+            {
+                fixture.WriteSignal("candidate-attempt","Rendered");
+                if(fixture.FailBeforeReady){Shutdown(4);return;}
+            }
+#endif
+            if(!await ready.ConfirmAfterRenderAsync(true,windowGate,TimeSpan.FromSeconds(4),limit.Token))
+            {Shutdown(4);return;}
+#if PULSEDECK_OTA_WPF_FIXTURE
+            if(fixture!=null)
+            {
+                fixture.WriteSignal("candidate","Ready");
+                await Task.Delay(TimeSpan.FromSeconds(1));
+                Shutdown(0);
+                return;
+            }
+#endif
             ShutdownMode=ShutdownMode.OnMainWindowClose;
             main.IsEnabled=true;
         }
@@ -171,6 +289,13 @@ public partial class App : Application
         // If RELEASE may have escaped but a clean own restart was not confirmed,
         // the waiting helper may never treat this process exit as successful.
         e.ApplicationExitCode=updateExitFence.Enforce(e.ApplicationExitCode);
+#if PULSEDECK_OTA_WPF_FIXTURE
+        if(oldFixture!=null)
+        {
+            try {oldFixture.WriteSignal("old",oldFixtureOutcome.ToString());}
+            catch{e.ApplicationExitCode=4;}
+        }
+#endif
         updateTransport?.Dispose();
         windowGate?.Dispose();
         base.OnExit(e);

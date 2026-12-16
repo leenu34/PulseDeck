@@ -1,0 +1,316 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using PulseDeck.Updates;
+
+internal static class Program
+{
+    const string OldVersion = "0.1.0-alpha.9", NewVersion = "0.1.0-alpha.10";
+    const string Repository = "leenu34/PulseDeck";
+    static readonly byte[] TosuMarker = Encoding.ASCII.GetBytes("Hosted OTA fixture: no executable tosu.");
+    static readonly byte[] EnvMarker = Encoding.ASCII.GetBytes("# Hosted OTA fixture only.\n");
+
+    static async Task<int> Main(string[] args)
+    {
+        if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+            Environment.GetEnvironmentVariable("RUNNER_OS") != "Windows" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
+        {
+            Console.Error.WriteLine("Only GitHub-hosted Windows may run this fixture.");
+            return 2;
+        }
+        // Defense in depth: no Windows crash dialog may block a hosted test. No registry changes.
+        SetErrorMode(0x0001 | 0x0002 | 0x8000);
+        string phase = "guard";
+        try
+        {
+            Need(args.Length == 2, "Fixture requires checked-out repo and fresh runner root.");
+            string repo = CanonicalDirectory(args[0]);
+            string runner = CanonicalDirectory(Environment.GetEnvironmentVariable("RUNNER_TEMP")!);
+            string workspace = CanonicalDirectory(Environment.GetEnvironmentVariable("GITHUB_WORKSPACE")!);
+            string root = CanonicalDirectory(args[1]);
+            Need(Same(repo, workspace) && Same(Path.GetDirectoryName(root)!, runner) &&
+                Regex.IsMatch(Path.GetFileName(root), @"\Aota-e2e-[a-f0-9]{32}\z"), "Invalid fixture roots.");
+            var cases = Path.Combine(root, "cases");
+            Need(!Directory.Exists(cases) && !File.Exists(cases), "Fixture root already used.");
+            Directory.CreateDirectory(cases);
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(12));
+            using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            // No private key file, console output, workflow secret or publication. Both binaries
+            // receive only this runner's ephemeral public anchor, compiled in test-only builds.
+            string spki = Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo());
+            phase = "publish old and candidate";
+            var oldBuild = await Publish(repo, root, "old", OldVersion, spki, timeout.Token);
+            var newBuild = await Publish(repo, root, "new", NewVersion, spki, timeout.Token);
+            string oldHash = Hash(oldBuild), newHash = Hash(newBuild);
+            Need(oldHash != newHash, "Old and new images must be different native single-file apps.");
+
+            phase = "build and sign isolated package";
+            var zipName = Manifest.Filename(NewVersion);
+            string officialFixture = Path.Combine(root, zipName);
+            using (var file = new FileStream(officialFixture, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                using (var zip = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen:true))
+                {
+                    WriteZip(zip, PortableArchive.Exe, diskPath: newBuild);
+                    WriteZip(zip, PortableArchive.Osu, TosuMarker);
+                    WriteZip(zip, PortableArchive.OsuEnv, EnvMarker);
+                }
+                file.Position = 0;
+                PortableArchive.ValidateLayout(file);
+            }
+            var signed = Manifest.Create(Repository, NewVersion, new FileInfo(officialFixture).Length,
+                Hash(officialFixture), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            byte[] manifest = signed.Json();
+            byte[] signature = signer.SignData(manifest, HashAlgorithmName.SHA256,
+                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            _ = Manifest.Read(manifest, signature, Repository, signer.ExportSubjectPublicKeyInfo(),
+                DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+            foreach (var name in new[] { "valid", "bad-signature", "bad-archive", "no-ready" })
+            {
+                phase = name;
+                string test = Directory.CreateDirectory(Path.Combine(cases, name)).FullName;
+                string oldFolder = Directory.CreateDirectory(Path.Combine(test, "PulseDeck-v" + OldVersion)).FullName;
+                string oldExe = Path.Combine(oldFolder, PortableArchive.Exe);
+                string newFolder = Path.Combine(test, "PulseDeck-v" + NewVersion);
+                string feed = Directory.CreateDirectory(Path.Combine(test, "feed")).FullName;
+                string signals = Directory.CreateDirectory(Path.Combine(test, "signals")).FullName;
+                File.Copy(oldBuild, oldExe);
+                WriteRequiredTosu(oldFolder);
+                string oldTosuHash = Hash(Path.Combine(oldFolder, PortableArchive.Osu));
+                string oldEnvHash = Hash(Path.Combine(oldFolder, PortableArchive.OsuEnv));
+                string feedZip = Path.Combine(feed, zipName);
+                File.Copy(officialFixture, feedZip);
+                File.WriteAllBytes(Path.Combine(feed, Manifest.Name), manifest);
+                byte[] caseSignature = signature.ToArray();
+                if (name == "bad-signature") caseSignature[0] ^= 0x01;
+                File.WriteAllBytes(Path.Combine(feed, Manifest.Name + ".sig"), caseSignature);
+                if (name == "bad-archive") CorruptOneByte(feedZip);
+                Need(!Directory.Exists(newFolder), "Candidate must be initially absent.");
+
+                using var caseLimit = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+                caseLimit.CancelAfter(TimeSpan.FromSeconds(110));
+                var token = caseLimit.Token;
+                using var old = StartActual(oldExe, "--ci-ota-update", root, name + "-old");
+                int oldPid = old.Id;
+                await old.WaitForExitAsync(token);
+                LogObserved(name, "old exit", old.ExitCode.ToString());
+                Signal oldResult = await ReadSignal(signals, "old", token);
+                Need(oldResult.Pid == oldPid && oldResult.Version == OldVersion,
+                    "Old-side click signal not from the exact process/version.");
+                LogObserved(name, "old outcome", oldResult.Outcome);
+
+                bool shouldStage = name is "valid" or "no-ready";
+                if (shouldStage)
+                {
+                    Need(old.ExitCode == 0 && oldResult.Outcome == "WaitingForOriginal",
+                        "Old process never authorized a clean, real handoff.");
+                    Signal waiter = await ReadSignal(signals, "waiter", token);
+                    Signal render = await ReadSignal(signals, "candidate-attempt", token);
+                    LogObserved(name, "waiter outcome", waiter.Outcome);
+                    Need(waiter.Version == OldVersion && waiter.Pid != oldPid &&
+                        render.Version == NewVersion && render.Pid != oldPid && render.Pid != waiter.Pid &&
+                        render.Outcome == "Rendered", "Unexpected real waiter/candidate identity or render state.");
+                    await WaitGone(waiter.Pid, oldExe, token);
+                    string candidateExe = Path.Combine(newFolder, PortableArchive.Exe);
+                    await WaitGone(render.Pid, candidateExe, token);
+                    Need(Hash(candidateExe) == newHash, "Staged file was not the actual signed alpha.10 app.");
+                    string receipt = Path.Combine(newFolder, ".pulsedeck-candidate");
+                    Need(Hash(Path.Combine(receipt, zipName)) == signed.Sha256 &&
+                        File.ReadAllBytes(Path.Combine(receipt, Manifest.Name)).AsSpan().SequenceEqual(manifest) &&
+                        File.ReadAllBytes(Path.Combine(receipt, Manifest.Name + ".sig")).AsSpan().SequenceEqual(signature),
+                        "Staged package, metadata or signature differs from the signed release fixture.");
+                    if (name == "valid")
+                    {
+                        Signal ready = await ReadSignal(signals, "candidate", token);
+                        Need(waiter.Outcome == "CandidateStarted" && ready.Outcome == "Ready" &&
+                            ready.Pid == render.Pid && ready.Version == NewVersion,
+                            "Authorized, rendered candidate did not complete readiness.");
+                    }
+                    else
+                    {
+                        Need(waiter.Outcome == "LaunchNotConfirmed" && !HasSignal(signals, "candidate"),
+                            "Candidate without readiness acknowledgment was incorrectly accepted.");
+                    }
+                }
+                else
+                {
+                    Need(old.ExitCode != 0 && oldResult.Outcome == "PreparationFailed",
+                        "Archive/signature error caused a handoff or was not rejected by the normal preparation.");
+                    Need(!Directory.Exists(newFolder) && !HasSignal(signals, "waiter") &&
+                        !HasSignal(signals, "candidate") && !HasSignal(signals, "candidate-attempt"),
+                        "Rejected fixture unexpectedly staged or started a candidate.");
+                }
+
+                Need(Hash(oldExe) == oldHash && Hash(Path.Combine(oldFolder, PortableArchive.Osu)) == oldTosuHash &&
+                    Hash(Path.Combine(oldFolder, PortableArchive.OsuEnv)) == oldEnvHash,
+                    "Previous install bytes changed.");
+                if (name != "valid")
+                {
+                    // Deliberate external manual-recovery simulation; updater does not do this.
+                    using var recovery = StartActual(oldExe, "--ci-ota-render", root, name + "-recovery");
+                    await recovery.WaitForExitAsync(token);
+                    Signal restored = await ReadSignal(signals, "recovery", token);
+                    Need(recovery.ExitCode == 0 && restored.Pid == recovery.Id &&
+                        restored.Outcome == "Rendered" && restored.Version == OldVersion,
+                        "Retained previous app did not render when relaunched.");
+                }
+                Console.WriteLine("PASS " + name);
+            }
+
+            Console.WriteLine("PASS: real alpha.9→alpha.10 WPF handoff, two invalid package denials, " +
+                "no-ready rejection, retained bytes and three explicit old-version launches. " +
+                "Hosted test trust only; no public feed/release/device.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            // Fixed fixture paths and sanitized signals are sufficient; never log signing or feed bytes.
+            Console.Error.WriteLine("FAILED [" + phase + "]: " + ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+    }
+
+    static async Task<string> Publish(string repo, string root, string lane, string version, string spki,
+        CancellationToken token)
+    {
+        string host = Environment.ProcessPath ?? throw new InvalidDataException("No .NET host.");
+        Need(Same(Path.GetFileName(host), "dotnet.exe"), "Harness must be loaded by the configured dotnet host.");
+        string output = Path.Combine(root, "pub-" + lane);
+        var psi = new ProcessStartInfo(host) { WorkingDirectory = repo, UseShellExecute = false, CreateNoWindow = true };
+        foreach (string arg in new[]
+        {
+            "publish", Path.Combine(repo, "app", "PulseDeck.csproj"), "-c", "Release", "-r", "win-x64",
+            "--self-contained", "true", "--disable-build-servers", "--artifacts-path",
+            Path.Combine(root, "art-" + lane), "-o", output, "-v", "minimal",
+            "-p:ContinuousIntegrationBuild=true", "-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true",
+            "-p:RestoreSources=https://api.nuget.org/v3/index.json", "-p:RuntimeFrameworkVersion=10.0.7",
+            "-p:DebugType=none", "-p:DebugSymbols=false", "-p:Version=" + version, "-p:PulseDeckOtaWpfFixture=true",
+            "-p:PulseDeckOtaFixtureSpki=" + spki
+        }) psi.ArgumentList.Add(arg);
+        // No release engine pin, production trust secret, or device-specific probes in the QA build.
+        foreach (string name in new[] { "PulseDeckIntifaceForkSha256", "PulseDeckIntifaceForkLength",
+                     "PulseDeckEnableEngineProbe" })
+            psi.Environment.Remove(name);
+        using var job = Process.Start(psi) ?? throw new InvalidOperationException("Could not start hosted publish.");
+        await job.WaitForExitAsync(token);
+        Need(job.ExitCode == 0, "Hosted publish failed: " + lane);
+        string image = Path.Combine(CanonicalDirectory(output), PortableArchive.Exe);
+        RegularFile(image);
+        var actual = FileVersionInfo.GetVersionInfo(image).ProductVersion?.Split('+', 2)[0];
+        Need(actual == version && !Directory.EnumerateFiles(output, "*.dll").Any(),
+            "Version metadata or single-file publish mismatch: " + lane);
+        return image;
+    }
+
+    static Process StartActual(string image, string testArgument, string root, string lane)
+    {
+        string parent = CanonicalDirectory(Path.GetDirectoryName(image)!);
+        Need(parent.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+            (testArgument is "--ci-ota-render" or "--ci-ota-update") &&
+            Same(Path.GetFileName(image), PortableArchive.Exe), "Unexpected fixture executable or argument.");
+        RegularFile(image);
+        string extraction = Directory.CreateDirectory(Path.Combine(root, "runtime", lane)).FullName;
+        var start = new ProcessStartInfo(image) { WorkingDirectory = parent, UseShellExecute = false, CreateNoWindow = true };
+        foreach (string key in start.Environment.Keys.ToArray())
+        {
+            var upper = key.ToUpperInvariant();
+            if (upper.StartsWith("DOTNET_", StringComparison.Ordinal) || upper.StartsWith("CORECLR_", StringComparison.Ordinal) ||
+                upper.StartsWith("COR_", StringComparison.Ordinal) || upper.StartsWith("COMPLUS_", StringComparison.Ordinal))
+                start.Environment.Remove(key);
+        }
+        start.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = extraction;
+        start.Environment["PATH"] = Environment.SystemDirectory + Path.PathSeparator +
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        start.ArgumentList.Add(testArgument);
+        return Process.Start(start) ?? throw new InvalidOperationException("Could not start the exact hosted WPF image.");
+    }
+
+    static void WriteZip(ZipArchive zip, string relative, byte[]? contents = null, string? diskPath = null)
+    {
+        var entry = zip.CreateEntry("PulseDeck/" + relative, CompressionLevel.Fastest);
+        using Stream target = entry.Open();
+        if (diskPath != null) { using var image = File.OpenRead(diskPath); image.CopyTo(target); }
+        else target.Write(contents ?? throw new ArgumentNullException(nameof(contents)));
+    }
+
+    static void WriteRequiredTosu(string root)
+    {
+        string tosu = Path.Combine(root, PortableArchive.Osu);
+        Directory.CreateDirectory(Path.GetDirectoryName(tosu)!);
+        File.WriteAllBytes(tosu, TosuMarker);
+        File.WriteAllBytes(Path.Combine(root, PortableArchive.OsuEnv), EnvMarker);
+    }
+
+    static void CorruptOneByte(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        long position = file.Length / 2;
+        file.Position = position;
+        int original = file.ReadByte();
+        Need(original >= 0, "Fixture archive unexpectedly empty.");
+        file.Position = position;
+        file.WriteByte((byte)(original ^ 0x01));
+    }
+
+    sealed record Signal(string Outcome, int Pid, string Version);
+    static bool HasSignal(string folder, string id) => File.Exists(Path.Combine(folder, id + ".json"));
+    static async Task<Signal> ReadSignal(string folder, string id, CancellationToken token)
+    {
+        string path = Path.Combine(folder, id + ".json");
+        try { while (!File.Exists(path)) await Task.Delay(75, token); }
+        catch (OperationCanceledException) { throw new InvalidDataException("Missing signal: " + id); }
+        RegularFile(path);
+        Need(new FileInfo(path).Length is > 0 and <= 2000, "Malformed fixture signal.");
+        using var doc = JsonDocument.Parse(await File.ReadAllBytesAsync(path, token));
+        var v = doc.RootElement;
+        string outcome = v.GetProperty("outcome").GetString() ?? "";
+        int pid = v.GetProperty("pid").GetInt32();
+        string version = v.GetProperty("version").GetString() ?? "";
+        Need(Regex.IsMatch(outcome, @"\A[A-Za-z]{1,48}\z") && pid > 0 &&
+            version is OldVersion or NewVersion, "Unexpected fixture signal fields.");
+        return new(outcome, pid, version);
+    }
+
+    static async Task WaitGone(int pid, string expectedPath, CancellationToken token)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            if (!p.HasExited && Same(p.MainModule?.FileName ?? "", expectedPath))
+                await p.WaitForExitAsync(token);
+        }
+        catch (ArgumentException) { } // No such PID: the exact-signaled child already exited.
+        catch (InvalidOperationException) { } // Process exited while querying its module.
+    }
+
+    static string CanonicalDirectory(string value)
+    {
+        Need(value is { Length: >= 4 } && char.IsAsciiLetter(value[0]) && value[1] == ':' &&
+            value[2] == '\\' && !value.AsSpan(2).Contains(':'), "Local Windows directory required.");
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value));
+        for (DirectoryInfo? path = new(full); path != null; path = path.Parent)
+            Need(path.Exists && (path.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) == 0,
+                "Unsafe fixture ancestor.");
+        return full;
+    }
+
+    static void RegularFile(string path)
+    {
+        var attrs = File.GetAttributes(path);
+        Need((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) == 0,
+            "Unexpected non-file inside the fixture.");
+    }
+    static string Hash(string file) { RegularFile(file); using var stream = File.OpenRead(file); return Convert.ToHexString(SHA256.HashData(stream)); }
+    static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    static void Need(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
+    static void LogObserved(string name, string kind, string value) => Console.WriteLine(name + " " + kind + ": " + value);
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern uint SetErrorMode(uint mode);
+}

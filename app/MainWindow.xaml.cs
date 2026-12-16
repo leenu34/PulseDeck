@@ -20,6 +20,9 @@ public partial class MainWindow : Window
     readonly bool preview;
     readonly ProfileSessionHost session = new();
     readonly IRestartTransport? updateTransport;
+#if PULSEDECK_OTA_WPF_FIXTURE
+    internal event Action<RestartOutcome>? HostedUpdateFinished;
+#endif
     CancellationTokenSource? updateCancellation;
     bool updateRunning, updateExitQueued, updateReleaseAttempted;
     readonly Dictionary<string,(RadioButton Card, Ellipse Dot, TextBlock Status)> cards = new(StringComparer.Ordinal);
@@ -331,6 +334,9 @@ public partial class MainWindow : Window
         {
             UpdateHeadline.Text="Сначала заверши игру";
             UpdateDetails.Text="PulseDeck не закрывает игры или активный профиль для обновления.";
+#if PULSEDECK_OTA_WPF_FIXTURE
+            HostedUpdateFinished?.Invoke(RestartOutcome.NotIdle);
+#endif
             return;
         }
         updateRunning=true;
@@ -346,6 +352,9 @@ public partial class MainWindow : Window
             var origin=new RestartOrigin(self.Id,self.StartTime.ToUniversalTime().Ticks);
             var controller=new UpdateRestart(AppContext.BaseDirectory);
             var outcome=await controller.PrepareAfterClickAsync(true,origin,new ShellRestartOps(this,updateTransport),cancel.Token);
+#if PULSEDECK_OTA_WPF_FIXTURE
+            HostedUpdateFinished?.Invoke(outcome);
+#endif
             if(outcome==RestartOutcome.WaitingForOriginal)
             {
                 UpdateHeadline.Text="Обновление готово к запуску";
@@ -364,6 +373,9 @@ public partial class MainWindow : Window
         }
         catch
         {
+#if PULSEDECK_OTA_WPF_FIXTURE
+            HostedUpdateFinished?.Invoke(RestartOutcome.PreparationFailed);
+#endif
             UpdateHeadline.Text="Не удалось подготовить безопасный перезапуск";
             UpdateDetails.Text="Прежняя папка и ярлык остались без изменений.";
         }

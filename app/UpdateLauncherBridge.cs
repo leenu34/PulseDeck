@@ -33,12 +33,36 @@ internal static class UpdateLauncherBridge
 
     internal static async Task<RestartOutcome> RunWaiterAsync(CancellationToken token)
     {
+#if PULSEDECK_OTA_WPF_FIXTURE
+        var fixture=UpdateOtaFixture.TryCurrent();
+        if(!ProductionReady&&fixture?.IsOld!=true)return RestartOutcome.NotConfigured;
+#else
         if(!ProductionReady)return RestartOutcome.NotConfigured;
+#endif
         RequireActualExecutable();
         using var stdin=Console.OpenStandardInput();
         using var stdout=Console.OpenStandardOutput();
         var (result,proof)=await WaiterHost.ReceiveOwnAsync(stdin,stdout,token).ConfigureAwait(false);
         if(result!=ChildOutcome.VerifiedOwnerExit||proof==null)return RestartOutcome.OriginalDidNotExit;
+#if PULSEDECK_OTA_WPF_FIXTURE
+        if(fixture?.IsOld==true)
+        {
+            var coordinator=fixture.CreateCoordinator();
+            RestartAfterExitAdapter? hosted=null;
+            try
+            {
+                hosted=RestartAfterExitAdapter.ForHostedSmoke(proof,coordinator,NoOpenLegacyOrGame);
+                if(hosted==null)return RestartOutcome.NotConfigured;
+                return await new UpdateRestart(Path.GetDirectoryName(proof.OriginalImage)!)
+                    .StartOnlyAfterExitAsync(hosted.Grant,hosted,token).ConfigureAwait(false);
+            }
+            finally
+            {
+                if(hosted!=null)hosted.Dispose(); // The adapter took coordinator ownership.
+                else coordinator.Dispose();
+            }
+        }
+#endif
         using var afterExit=RestartAfterExitAdapter.TryCreateProduction(proof,CompiledVersion(),null,NoOpenLegacyOrGame);
         if(afterExit==null)return RestartOutcome.NotConfigured;
         string originalDirectory=Path.GetDirectoryName(proof.OriginalImage)!;
@@ -90,7 +114,25 @@ internal static class UpdateLauncherBridge
 
 internal sealed class PortableRestartTransport(PortableUpdateCoordinator updater):IRestartTransport,IDisposable
 {
-    public bool ProductionReady=>UpdateLauncherBridge.ProductionReady;
+#if PULSEDECK_OTA_WPF_FIXTURE
+    bool hosted;
+    internal static PortableRestartTransport ForHostedFixture(UpdateOtaFixture fixture)
+    {
+        if(!fixture.IsOld||UpdateOtaFixture.TryCurrent()?.IsOld!=true)
+            throw new InvalidDataException("Hosted fixture transport is only for the old app.");
+        return new PortableRestartTransport(fixture.CreateCoordinator()){hosted=true};
+    }
+#endif
+    public bool ProductionReady
+    {
+        get
+        {
+#if PULSEDECK_OTA_WPF_FIXTURE
+            if(hosted&&UpdateOtaFixture.TryCurrent()?.IsOld==true)return true;
+#endif
+            return UpdateLauncherBridge.ProductionReady;
+        }
+    }
 
     public async Task<ApprovedUpdate?> StageClickedUpdateAsync(CancellationToken token)
     {

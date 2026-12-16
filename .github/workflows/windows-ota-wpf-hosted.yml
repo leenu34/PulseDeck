@@ -1,0 +1,28 @@
+name: Two real PulseDeck builds on isolated Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'check/ota-wpf'
+
+permissions:
+  contents: read
+
+jobs:
+  ota-wpf:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Check signed upgrade and failure recovery without touching the live feed
+        shell: pwsh
+        run: ./qa/OtaWpfHosted/Run-Hosted.ps1

@@ -25,6 +25,12 @@
     <Compile Include="..\updates\waiter\SignedCandidateBoundary.cs" Link="UpdateWaiter\SignedCandidateBoundary.cs" />
     <Compile Include="..\updates\waiter\RestartAfterExitAdapter.cs" Link="UpdateWaiter\RestartAfterExitAdapter.cs" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(PulseDeckOtaWpfFixture)' == 'true'">
+    <DefineConstants>$(DefineConstants);PULSEDECK_OTA_WPF_FIXTURE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PulseDeckOtaWpfFixture)' == 'true'">
+    <AssemblyMetadata Include="PulseDeck.OtaFixtureSpki" Value="$(PulseDeckOtaFixtureSpki)" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(PulseDeckEnableEngineProbe)' == 'true'">
     <DefineConstants>$(DefineConstants);PULSEDECK_CI_ENGINE_PROBE</DefineConstants>
   </PropertyGroup>

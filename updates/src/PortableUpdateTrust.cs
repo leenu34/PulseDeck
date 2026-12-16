@@ -15,4 +15,36 @@ public static class PortableUpdateTrust
         try { return new(feed, installedVersion, executableDirectory, lastAcceptedVersion); }
         catch { feed.Dispose(); throw; }
     }
+
+#if PULSEDECK_OTA_WPF_FIXTURE
+    // Compiled exclusively into the isolated CI fixture. Normal product builds
+    // embed only the release key above. Environment checks are defense in depth,
+    // not trust material or a way to turn updates on in a product executable.
+    public static PortableUpdateCoordinator CreateHostedFixture(string installedVersion,
+        string executableDirectory, byte[] ephemeralSpki, HttpMessageHandler isolatedHandler,
+        string? lastAcceptedVersion = null)
+    {
+        if (!OperatingSystem.IsWindows() ||
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+            Environment.GetEnvironmentVariable("RUNNER_OS") != "Windows" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
+            throw new InvalidOperationException("Only a hosted Windows update fixture can use isolated release trust.");
+        ArgumentNullException.ThrowIfNull(ephemeralSpki);
+        ArgumentNullException.ThrowIfNull(isolatedHandler);
+        string runnerTemp = Environment.GetEnvironmentVariable("RUNNER_TEMP")
+            ?? throw new InvalidOperationException("Hosted fixture scratch absent.");
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runnerTemp));
+        PortablePaths.VerifyDirectory(root);
+        string installed = PortablePaths.LocalInstall(executableDirectory);
+        if (!Path.IsPathFullyQualified(runnerTemp) ||
+            !installed.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(Path.GetDirectoryName(installed), root, StringComparison.OrdinalIgnoreCase) ||
+            ephemeralSpki.AsSpan().SequenceEqual(Convert.FromBase64String(PublicSpkiBase64)))
+            throw new InvalidOperationException("Fixture paths and key must be isolated from production.");
+
+        var feed = new ReleaseFeed(Repository, ephemeralSpki, TimeProvider.System, isolatedHandler);
+        try { return new(feed, installedVersion, installed, lastAcceptedVersion); }
+        catch { feed.Dispose(); throw; }
+    }
+#endif
 }

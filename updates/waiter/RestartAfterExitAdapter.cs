@@ -56,6 +56,32 @@ internal sealed class RestartAfterExitAdapter : IRestartAfterExit, IDisposable
                                       NotSupportedException or InvalidOperationException) { return null; }
     }
 
+#if PULSEDECK_OTA_WPF_FIXTURE
+    // Hosted fixture uses the same process launch, signed sibling lease, native ownership
+    // checks and timeout as production. Only the coordinator's test key/feed differ.
+    // Caller retains the coordinator if this rejects the authenticated proof.
+    internal static RestartAfterExitAdapter? ForHostedSmoke(OwnerExit proof,
+        PortableUpdateCoordinator coordinator, Func<bool> appSafetyGate)
+    {
+        if (!OperatingSystem.IsWindows() ||
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+            Environment.GetEnvironmentVariable("RUNNER_OS") != "Windows" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
+            return null;
+        try
+        {
+            _ = SignedCandidateBoundary.Expected(proof);
+            if (proof.Identity.Pid <= 0 || proof.Identity.Pid == Environment.ProcessId ||
+                !OriginalHandle.SamePath(Environment.ProcessPath!, proof.OriginalImage))
+                return null;
+            return new RestartAfterExitAdapter(proof, coordinator, appSafetyGate,
+                true, Process.Start, TimeSpan.FromSeconds(15));
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or
+                                      NotSupportedException or InvalidOperationException) { return null; }
+    }
+#endif
+
     // The following seam exists only when the isolated test project defines this
     // symbol. Cannot route a supplied fake coordinator/process delegate in product.
 #if PULSEDECK_WAITER_FIXTURE
