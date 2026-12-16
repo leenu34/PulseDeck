@@ -1,0 +1,35 @@
+name: Isolated Windows OTA validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ota-windows:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Compile desktop application without starting it
+        shell: pwsh
+        run: dotnet build app/PulseDeck.csproj -c Release -p:ContinuousIntegrationBuild=true
+      - name: Manifest, portable staging and restart-policy fixtures
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force qa/runs | Out-Null
+          ./qa/Run-OtaChecks.ps1 -Alpha
+      - name: Private child readiness fixture
+        shell: pwsh
+        run: dotnet run --project qa/UpdateReadyMock/UpdateReadyMock.csproj -c Release
+      - name: Confirmed clean exit and test-only candidate start
+        shell: pwsh
+        run: ./updates/waiter/Run-Isolated.ps1

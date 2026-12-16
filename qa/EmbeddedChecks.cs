@@ -97,6 +97,22 @@ static class EmbeddedChecks
               ProfileRegistry.Find("osu") != null && ProfileRegistry.Find("cs2") != null &&
               ProfileRegistry.Find("unknown") == null, "Catalog and cards disagree");
         Check(!Part<Button>(shell,"Start").IsEnabled, "Missing tosu should disable osu! launch");
+        var updatePanel = shell.FindName("UpdateOverlay") as FrameworkElement;
+        var updateOpen = shell.FindName("UpdateButton") as Button;
+        if(updatePanel!=null){
+            Check(updateOpen!=null,"missing update navigation");
+            updateOpen!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Render(shell);
+            var apply=Part<Button>(shell,"UpdateAction");
+            Check(updatePanel.Visibility==Visibility.Visible && !apply.IsEnabled && slot.Content==null,
+                "unconfigured production shell treats update as executable");
+            apply.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            Check(!apply.IsEnabled && traffic.Count==0 && !shell.IsVisible,"synthetic click caused update work");
+            Part<Button>(shell,"DismissUpdates").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(updatePanel.Visibility==Visibility.Collapsed,"update panel couldn't close");
+            Console.WriteLine("PASS unconfigured update panel inert even under synthetic click");
+        }
         var previous = new HashSet<UserControl>();
         foreach (var id in new[]{"osu","cs2","osu","cs2","osu"})
         {
@@ -109,6 +125,10 @@ static class EmbeddedChecks
             Check(Window.GetWindow(view) == shell && live.Visibility == Visibility.Visible &&
                 dashboard.Visibility == Visibility.Collapsed, "Profile not hosted by shell");
             Check(home.IsEnabled && panic.IsEnabled, "In-window navigation/stop missing");
+            if(updatePanel!=null){
+                updateOpen!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(updatePanel.Visibility==Visibility.Collapsed && slot.Content==view,"update panel opened over mounted profile");
+            }
             foreach (var name in new[]{"Dry","Good","Bad","Power","Duration","StartBtn","StopBtn",
                      "Scan","Devices","Diagnostics","Hits","Miss"})
                 Check(Window.GetWindow(Part<FrameworkElement>(view,name)) == shell, "Detached control: "+name);

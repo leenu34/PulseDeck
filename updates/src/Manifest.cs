@@ -23,11 +23,7 @@ internal sealed record Manifest(string Product, int Schema, string Repository, s
             && !value.Contains("..") && !value.EndsWith('.'), "Invalid repository");
         return value;
     }
-    internal static Version Parse(string value)
-    {
-        Require(value is not null && Regex.IsMatch(value, @"\A(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}\z"), "Invalid version");
-        return System.Version.Parse(value!);
-    }
+    internal static UpdateVersion Parse(string value) => UpdateVersion.Parse(value);
     internal static string Filename(string version) => $"PulseDeck-{Parse(version)}-win-x64.zip";
     internal static Manifest Create(string repo, string version, long size, string sha, long now)
         => new("PulseDeck", 1, Repo(repo), version, Filename(version), size, sha, now, checked(now + Lifetime));

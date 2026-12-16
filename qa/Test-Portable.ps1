@@ -8,6 +8,7 @@ param(
  [switch]$VerifyNewRulesets,
  [switch]$VerifyLatency,
  [switch]$VerifyPlayback,
+ [switch]$VerifyOta,
  [string]$SourceReference,
  [switch]$Smoke
 )
@@ -62,9 +63,10 @@ if($Integrated){
    'CsProfile/CsGsi.cs','CsProfile/CsPane.Ui.cs','CsProfile/CsPane.xaml','CsProfile/CsPane.xaml.cs','CsProfile/CsSetup.cs',
    'OsuProfile/OsuPane.Ui.cs','OsuProfile/OsuPane.xaml','OsuProfile/OsuPane.xaml.cs',
    'Session/LegacyGuard.cs','Session/ProfileRegistry.cs','Session/ProfileSessionHost.cs')
- if($VerifyNewRulesets -or $VerifyLatency -or $VerifyPlayback){$source+='OsuProfile/OsuJudgements.cs'}
+ if($VerifyNewRulesets -or $VerifyLatency -or $VerifyPlayback -or $VerifyOta){$source+='OsuProfile/OsuJudgements.cs'}
  if($VerifyLatency -or $VerifyPlayback){$source+='OsuProfile/OsuPolling.cs'}
- if($VerifyPlayback){$source+='OsuProfile/OsuPlayback.cs'}
+ if($VerifyPlayback -or $VerifyOta){$source+='OsuProfile/OsuPlayback.cs'}
+ if($VerifyOta){$source+='UpdateRestart.cs'}
  foreach($item in $source){$wanted+="Info/src/app/$item"}
 }
 $seen=@{}
@@ -168,6 +170,10 @@ if($Integrated){
  $images=@('osu','cs2','help','osu-pane','cs2-pane','missing') | ForEach-Object { Digest "$run\$_.png" }
  Check (@($images|Sort-Object -Unique).Count -eq 6) 'one or more preview panes missing'
  Check ((Digest "$run\switch.png") -eq (Digest "$run\osu-pane.png")) 'switch failed to return to the initial disarmed osu view'
+}
+if($VerifyOta){
+ Render $base 'updates' 'updates'
+ Check ((Digest "$run\updates.png") -ne (Digest "$run\help.png")) 'updates preview was not shown'
 }
 foreach($entry in $seen.GetEnumerator()){
  Check ((Digest (Join-Path $base $entry.Key)) -eq $entry.Value) "preview modified payload $($entry.Key)"

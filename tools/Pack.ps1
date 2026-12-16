@@ -6,12 +6,16 @@
   .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-alpha.7-win-x64.zip' -VerifyOnly
 .EXAMPLE
   .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-alpha.7-win-x64.zip'
+.EXAMPLE
+  .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-alpha.8-win-x64.zip' -WithOtaSource
 .NOTES
   Use a clean, trusted checkout. Requires PowerShell 7.2+, .NET 10 SDK,
   installed 10.0.7 runtime packs, Buttplug 5.0.1 and its dependencies cached.
   Supply a trusted PulseDeck release ZIP for its pinned tosu files and notices.
   The initial maintainer build can use the original LazerLink osu! 1.0.2 ZIP.
   The launcher is always built from source, never copied from the ZIP.
+  -WithOtaSource deliberately includes reviewed updater source and adds the
+  "updates" offline preview. It does not configure or enable a release feed.
   No package feeds, downloads, game launch, device I/O, signing or publishing.
   Build outputs and screenshots are written under release/ inside the checkout.
 #>
@@ -19,7 +23,8 @@
 param(
     [Parameter(Mandatory)][string]$InputZip,
     [ValidatePattern('^[a-zA-Z0-9_-]{1,48}$')][string]$Tag = ('pack-' + [Guid]::NewGuid().ToString('N')),
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [switch]$WithOtaSource
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -89,6 +94,21 @@ $files = @(
     'app\Session\ProfileRegistry.cs',
     'app\Session\ProfileSessionHost.cs'
 )
+if ($WithOtaSource) {
+    $files += @(
+        'app\UpdateRestart.cs',
+        'updates\src\Manifest.cs',
+        'updates\src\PortableArchive.cs',
+        'updates\src\PortablePaths.cs',
+        'updates\src\PortableUpdateCoordinator.cs',
+        'updates\src\PortableUpdateTrust.cs',
+        'updates\src\PulseDeck.Updates.csproj',
+        'updates\src\ReleaseFeed.cs',
+        'updates\src\UpdateVersion.cs'
+    )
+}
+$viewsToCheck = @('osu','cs2','help','osu-pane','cs2-pane','switch')
+if ($WithOtaSource) { $viewsToCheck += 'updates' }
 $listing = foreach ($file in $files) {
     $parent = Get-Item -LiteralPath (Split-Path -Parent "$repo\$file") -Force
     if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Invalid source path: $file" }
@@ -141,7 +161,7 @@ function Test-Launcher([string]$Folder,[string]$Mode) {
     Assert-Files $Folder
     $smoke = "$work\check-$Mode"
     foreach ($child in @('local','roam','temp','bundle')) { [void][IO.Directory]::CreateDirectory("$smoke\$child") }
-    $views = foreach ($view in @('osu','cs2','help','osu-pane','cs2-pane','switch')) {
+    $views = foreach ($view in $viewsToCheck) {
         $preview = "$smoke\$view.png"
         $data = [Diagnostics.ProcessStartInfo]::new("$Folder\PulseDeck.exe")
         $data.UseShellExecute = $false
@@ -165,7 +185,7 @@ function Test-Launcher([string]$Folder,[string]$Mode) {
         [pscustomobject]@{View=$view;ExitCode=0;Width=($bytes[18]*256+$bytes[19]);Height=($bytes[22]*256+$bytes[23]);
             Preview=$preview;Hash=(Get-FileHash -LiteralPath $preview).Hash}
     }
-    if (@($views | Where-Object View -ne 'switch' | Select-Object -ExpandProperty Hash | Sort-Object -Unique).Count -ne 5) { throw 'Preview views are not distinct.' }
+    if (@($views | Where-Object View -ne 'switch' | Select-Object -ExpandProperty Hash | Sort-Object -Unique).Count -ne ($viewsToCheck.Count - 1)) { throw 'Preview views are not distinct.' }
     if (@(Get-ChildItem "$smoke\local","$smoke\roam" -Force -File -Recurse).Count) { throw 'Unexpected local settings written.' }
     Assert-Files $Folder
     [pscustomobject]@{Mode=$Mode;Sha256=(Get-FileHash -LiteralPath "$Folder\PulseDeck.exe").Hash;Views=$views} |

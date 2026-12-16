@@ -19,6 +19,9 @@ public partial class MainWindow : Window
     readonly DispatcherTimer timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(1250) };
     readonly bool preview;
     readonly ProfileSessionHost session = new();
+    readonly IRestartTransport? updateTransport;
+    CancellationTokenSource? updateCancellation;
+    bool updateRunning, updateExitQueued, updateReleaseAttempted;
     readonly Dictionary<string,(RadioButton Card, Ellipse Dot, TextBlock Status)> cards = new(StringComparer.Ordinal);
     GameProfile? selected;
     bool started, busy, closed, allowClose, processCheckFailed, blockedUntilRestart;
@@ -35,9 +38,14 @@ public partial class MainWindow : Window
         return b;
     }
 
-    public MainWindow(bool check, string choice)
+    // No production transport is shipped yet: signed feed + authenticated helper
+    // and safe real restart still need verification.
+    public MainWindow(bool check, string choice) : this(check, choice, null) { }
+
+    internal MainWindow(bool check, string choice, IRestartTransport? transport)
     {
         preview = check;
+        updateTransport = check ? null : transport;
         InitializeComponent();
         BuildCards();
         if (!check)
@@ -57,6 +65,7 @@ public partial class MainWindow : Window
         started = true;
         Refresh();
         if (choice=="help") ShowHelp(true);
+        if (choice=="updates") ShowUpdates(true);
     }
 
     static TextBlock Text(string text,double size, Brush? foreground=null, bool bold=false)
@@ -186,7 +195,7 @@ public partial class MainWindow : Window
                 var osuGame=Find("osu!",pid);var csGame=Find("cs2",pid);
                 legacy=LegacyIsOpen(); central=Find("intiface_central",0).Open;
                 osuOn=osuGame.Open;csOn=csGame.Open;
-                if(AutoPick.IsChecked==true&&!busy&&Overlay.Visibility!=Visibility.Visible)
+                if(AutoPick.IsChecked==true&&!busy&&Overlay.Visibility!=Visibility.Visible&&UpdateOverlay.Visibility!=Visibility.Visible)
                 {
                     var game=osuGame.Focused?"osu":csGame.Focused?"cs2":null;
                     if(game!=null && cards.TryGetValue(game,out var card) && card.Card.IsChecked!=true)
@@ -204,7 +213,7 @@ public partial class MainWindow : Window
             card.Dot.Fill=!available?Amber:Green;
         }
         bool osu=selected?.GameId=="osu", cs=selected?.GameId=="cs2", ready=selected!=null&&(!osu||osuAvailable);
-        VersionTag.Text="ALPHA 08";
+        VersionTag.Text="ALPHA 09";
         ModuleTitle.Text=selected?.Title??"Нет профиля";
         ModuleInfo.Text=osu?(osuAvailable?"tosu запускается в фоне":"Распакуй папку games/osu/tosu"):cs?"Урон и три ритма для смерти":"Встроенный игровой профиль";
         ModuleInfo.Foreground=ready?Gray:Amber;
@@ -239,7 +248,8 @@ public partial class MainWindow : Window
     void KeyPressed(object sender, KeyEventArgs e)
     {
         if(e.Key!=Key.Escape)return;
-        if(Overlay.Visibility==Visibility.Visible){ShowHelp(false);e.Handled=true;}
+        if(UpdateOverlay.Visibility==Visibility.Visible){ShowUpdates(false);e.Handled=true;}
+        else if(Overlay.Visibility==Visibility.Visible){ShowHelp(false);e.Handled=true;}
         else if(LiveShell.Visibility==Visibility.Visible&&!busy){e.Handled=true;_ = Disarm();}
     }
     void ShowHelp(bool show)
@@ -248,7 +258,160 @@ public partial class MainWindow : Window
         Overlay.Visibility=show?Visibility.Visible:Visibility.Collapsed;
         if(!preview){if(show)Dismiss.Focus();else HelpButton.Focus();}
     }
-    void OpenHelp(object sender,RoutedEventArgs e)=>ShowHelp(true);
+    void OpenHelp(object sender,RoutedEventArgs e)
+    {
+        if(UpdateOverlay.Visibility!=Visibility.Visible)ShowHelp(true);
+    }
+    void ShowUpdates(bool show)
+    {
+        // This build intentionally has no update runner or production trust anchor.
+        // Never offer a handoff while a profile is mounted or still closing.
+        if(show&&(busy||closed||session.Active!=null||session.View!=null||
+            Overlay.Visibility==Visibility.Visible||LiveShell.Visibility==Visibility.Visible))return;
+        if(!show&&UpdateOverlay.Visibility!=Visibility.Visible)return;
+        if(!show&&updateRunning)
+        {
+            if(!updateExitQueued)updateCancellation?.Cancel();
+            return;
+        }
+        if(show&&!updateReleaseAttempted&&updateTransport?.ProductionReady==true)
+        {
+            UpdateBadge.Text="РУЧНОЙ ЗАПУСК";
+            UpdateHeadline.Text="Проверка обновления";
+            UpdateDetails.Text="PulseDeck проверит подписанный выпуск, подготовит его в отдельной папке и только потом запросит собственный перезапуск.";
+            UpdateAction.IsEnabled=true;
+            System.Windows.Automation.AutomationProperties.SetHelpText(UpdateAction,
+                "Проверить и скачать подписанный выпуск после выхода из игры.");
+        }
+        UpdateOverlay.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+        Home.IsEnabled=!show;
+        if(!preview){if(show)DismissUpdates.Focus();else UpdateButton.Focus();}
+    }
+    void OpenUpdates(object sender,RoutedEventArgs e)=>ShowUpdates(true);
+    void CloseUpdates(object sender,RoutedEventArgs e)=>ShowUpdates(false);
+
+    bool IsIdleForUpdate()
+    {
+        if(preview||closed||busy||blockedUntilRestart||session.Fault!=null||session.Active!=null||
+            session.View!=null||LiveShell.Visibility==Visibility.Visible||
+            UpdateOverlay.Visibility!=Visibility.Visible)return false;
+        try { return !Find("osu!",0).Open&&!Find("cs2",0).Open&&!LegacyIsOpen(); }
+        catch {return false;}
+    }
+
+    async void ApplyUpdateClicked(object sender,RoutedEventArgs e)
+    {
+        if(updateRunning||updateReleaseAttempted||UpdateAction.IsEnabled!=true||updateTransport?.ProductionReady!=true||
+            preview||closed||UpdateOverlay.Visibility!=Visibility.Visible)return;
+        if(!IsIdleForUpdate())
+        {
+            UpdateHeadline.Text="Сначала заверши игру";
+            UpdateDetails.Text="PulseDeck не закрывает игры или активный профиль для обновления.";
+            return;
+        }
+        updateRunning=true;
+        using var cancel=new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        updateCancellation=cancel;
+        UpdateAction.IsEnabled=false;
+        DismissUpdates.Content="Отмена";
+        UpdateHeadline.Text="Проверяю обновление…";
+        UpdateDetails.Text="Пока проверка не закончится, текущая папка PulseDeck останется нетронутой.";
+        try
+        {
+            using var self=Process.GetCurrentProcess();
+            var origin=new RestartOrigin(self.Id,self.StartTime.ToUniversalTime().Ticks);
+            var controller=new UpdateRestart(AppContext.BaseDirectory);
+            var outcome=await controller.PrepareAfterClickAsync(true,origin,new ShellRestartOps(this,updateTransport),cancel.Token);
+            if(outcome==RestartOutcome.WaitingForOriginal)
+            {
+                UpdateHeadline.Text="Обновление готово к запуску";
+                UpdateDetails.Text="Новая версия сможет открыться только после завершения этой копии PulseDeck.";
+                return;
+            }
+            UpdateHeadline.Text=outcome switch
+            {
+                RestartOutcome.NothingAvailable=>"Нет нового выпуска",
+                RestartOutcome.NotIdle=>"Игра или другой профиль всё ещё открыт",
+                RestartOutcome.UntrustedCandidate=>"Подпись или файлы не прошли проверку",
+                RestartOutcome.Cancelled=>"Обновление отменено",
+                _=>"Обновление не применено"
+            };
+            UpdateDetails.Text="PulseDeck продолжает работать из текущей папки. Прежний ярлык не менялся.";
+        }
+        catch
+        {
+            UpdateHeadline.Text="Не удалось подготовить безопасный перезапуск";
+            UpdateDetails.Text="Прежняя папка и ярлык остались без изменений.";
+        }
+        finally
+        {
+            updateCancellation=null;
+            updateRunning=false;
+            DismissUpdates.Content="К профилям";
+            UpdateAction.IsEnabled=!updateReleaseAttempted&&!updateExitQueued&&updateTransport?.ProductionReady==true;
+            if(updateReleaseAttempted&&!updateExitQueued)
+                UpdateDetails.Text="Перезапуск не подтверждён. Прежняя версия осталась на месте. Для новой попытки закрой и открой PulseDeck вручную.";
+        }
+    }
+
+    private sealed class ShellRestartOps(MainWindow owner,IRestartTransport transport):IRestartPreparation
+    {
+        public bool ProductionReady=>transport.ProductionReady;
+        public Task<bool> IsIdleAsync(CancellationToken token)
+        {token.ThrowIfCancellationRequested();return Task.FromResult(owner.IsIdleForUpdate());}
+        public Task<ApprovedUpdate?> StageClickedUpdateAsync(CancellationToken token)=>transport.StageClickedUpdateAsync(token);
+        public Task<CheckedSibling?> VerifySiblingAsync(ApprovedUpdate offer,CancellationToken token)=>transport.VerifySiblingAsync(offer,token);
+        public Task<IPreparedRestartWaiter?> PrepareWaiterAsync(RestartGrant grant,CancellationToken token)=>transport.PrepareWaiterAsync(grant,token);
+        public async Task<bool> DrainProfileAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return owner.IsIdleForUpdate()&&await owner.session.StopAsync()&&owner.IsIdleForUpdate();
+        }
+        public Task<bool> ReleaseAndRequestOwnShutdownAsync(IPreparedRestartWaiter waiter,CancellationToken token)
+        {
+            if(!owner.IsIdleForUpdate()||owner.updateReleaseAttempted||Application.Current is not App app)
+                return Task.FromResult(false);
+            // Reserve the only local restart request on the GUI Dispatcher before
+            // granting RELEASE. Closing interception continues to cancel ordinary
+            // close while release is pending. No game/device is ever closed.
+            var result=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _=owner.Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    if(!owner.IsIdleForUpdate()||!owner.updateRunning||token.IsCancellationRequested)
+                    {result.TrySetResult(false);return;}
+                    owner.updateReleaseAttempted=true;
+                    app.LatchUnconfirmedUpdateRelease();
+                    // An ACK can be lost after the helper received RELEASE. In that case
+                    // this process must never later exit zero or attempt another handoff.
+                    if(!await waiter.ReleaseScheduledShutdownAsync(token)||token.IsCancellationRequested||!owner.IsIdleForUpdate())
+                    {result.TrySetResult(false);return;}
+                    owner.updateExitQueued=true;
+                    _=owner.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if(!owner.IsIdleForUpdate())
+                        {
+                            owner.updateExitQueued=false;
+                            owner.UpdateHeadline.Text="Перезапуск отменён: открыта игра или профиль";
+                            owner.UpdateDetails.Text="Прежняя версия осталась на месте. Для новой попытки закрой и открой PulseDeck вручную.";
+                            return;
+                        }
+                        app.ConfirmReleasedUpdateShutdown();
+                        try {owner.Close();}
+                        catch
+                        {
+                            app.LatchUnconfirmedUpdateRelease();
+                            owner.updateExitQueued=false;
+                        }
+                    }));
+                    result.TrySetResult(true);
+                }
+                catch{result.TrySetResult(false);}
+            }));
+            return result.Task;
+        }
+    }
     void CloseHelp(object sender,RoutedEventArgs e)=>ShowHelp(false);
 
     void Mount()
@@ -267,7 +430,7 @@ public partial class MainWindow : Window
 
     async void RunProfile(object sender,RoutedEventArgs e)
     {
-        if(preview||busy||closed||selected==null)return;
+        if(preview||busy||closed||selected==null||updateRunning||UpdateOverlay.Visibility==Visibility.Visible)return;
         var id=selected.GameId;
         Refresh();
         if(!Start.IsEnabled)return;
@@ -343,6 +506,12 @@ public partial class MainWindow : Window
 
     async void HandleClose(object? sender, CancelEventArgs e)
     {
+        if(updateRunning&&!updateExitQueued)
+        {
+            e.Cancel=true;
+            updateCancellation?.Cancel();
+            return;
+        }
         if(allowClose||closed||!busy&&session.View==null)return;
         e.Cancel=true;
         if(busy)return;
@@ -364,6 +533,10 @@ public partial class MainWindow : Window
     internal async Task PreparePreviewAsync(string choice)
     {
         if(!preview)throw new InvalidOperationException();
+        if(choice=="updates"&&(UpdateOverlay.Visibility!=Visibility.Visible||UpdateAction.IsEnabled||
+            Dashboard.Visibility!=Visibility.Visible||Home.IsEnabled||session.Active!=null||session.View!=null||
+            Application.Current.Windows.Count!=1))
+            throw new InvalidOperationException("Updates preview must be inert.");
         if(choice=="switch")
         {
             if(!await session.SelectAsync("osu",true))throw new InvalidOperationException("osu");

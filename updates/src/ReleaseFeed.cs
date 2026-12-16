@@ -72,9 +72,10 @@ public sealed class ReleaseFeed : IDisposable
         throw new InvalidDataException("Too many redirects");
     }
 
-    async Task<byte[]> Metadata(string asset, int maxBytes, CancellationToken token)
+    async Task<byte[]> Metadata(string asset, int maxBytes, bool alpha, CancellationToken token)
     {
-        using var r = await Get(new Uri(Base + "latest/download/" + asset), maxBytes, token).ConfigureAwait(false);
+        var route = alpha ? "download/updates-alpha/" : "latest/download/";
+        using var r = await Get(new Uri(Base + route + asset), maxBytes, token).ConfigureAwait(false);
         using var input = await r.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         var bytes = new byte[maxBytes + 1];
         int n = await input.ReadAtLeastAsync(bytes.AsMemory(), bytes.Length, false, token).ConfigureAwait(false);
@@ -88,11 +89,19 @@ public sealed class ReleaseFeed : IDisposable
         var current = Parse(floor);
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timer.CancelAfter(TimeSpan.FromSeconds(25));
-        var json = await Metadata(Name, ManifestLimit, timer.Token).ConfigureAwait(false);
-        var sig = await Metadata(Name + ".sig", 64, timer.Token).ConfigureAwait(false);
-        var m = Read(json, sig, repo, key, Now);
-        Require(Parse(m.Version) >= current, "Refusing downgrade");
-        return Parse(m.Version) == current ? null : new Offer(m, json, sig);
+        var json = await Metadata(Name, ManifestLimit, current.IsAlpha, timer.Token).ConfigureAwait(false);
+        var sig = await Metadata(Name + ".sig", 64, current.IsAlpha, timer.Token).ConfigureAwait(false);
+        var m = Authenticate(json, sig, current);
+        var newer = Parse(m.Version).CompareWithin(current);
+        Require(newer >= 0, "Refusing downgrade");
+        return newer == 0 ? null : new Offer(m, json, sig);
+    }
+
+    internal Manifest Authenticate(byte[] json, byte[] signature, UpdateVersion floor)
+    {
+        var m = Read(json, signature, repo, key, Now);
+        Require(Parse(m.Version).IsAlpha == floor.IsAlpha, "Release channel mismatch");
+        return m;
     }
 
     /// <summary>Download a verified ZIP into an existing user-private folder. Never install, run, elevate or overwrite.</summary>
@@ -101,8 +110,9 @@ public sealed class ReleaseFeed : IDisposable
     {
         if (!approved) throw new OperationCanceledException("Download not approved");
         cancellation.ThrowIfCancellationRequested();
-        var m = Read(offer.Document, offer.Signature, repo, key, Now);
-        Require(Parse(m.Version) > Parse(floor), "Not newer");
+        var current = Parse(floor);
+        var m = Authenticate(offer.Document, offer.Signature, current);
+        Require(Parse(m.Version).CompareWithin(current) > 0, "Not newer");
         Require(Path.IsPathFullyQualified(trustedDirectory) && Directory.Exists(trustedDirectory), "Staging directory required");
         for (DirectoryInfo? d = new(trustedDirectory); d != null; d = d.Parent)
             Require((d.Attributes & FileAttributes.ReparsePoint) == 0, "Staging beneath a link not allowed");

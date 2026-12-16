@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>UpdateTests</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NuGetAudit>false</NuGetAudit>
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="OtaTrustChecks.cs" />
+    <Compile Include="OtaRestartChecks.cs" />
+    <Compile Include="../app/UpdateRestart.cs" Link="UpdateRestart.cs" />
+    <ProjectReference Include="../updates/src/PulseDeck.Updates.csproj" />
+  </ItemGroup>
+</Project>

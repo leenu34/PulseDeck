@@ -1,0 +1,27 @@
+using PulseDeck;
+
+FixtureSafety.DisableProcessErrorUi();
+try { return RunReadyFixture(args); }
+catch (Exception error)
+{
+    FixtureSafety.Report(error);
+    return 94;
+}
+
+static int RunReadyFixture(string[] args)
+{
+if (args is not [UpdateReadyChannel.CandidateArgument]) return 81;
+if (Environment.GetEnvironmentVariable("PD_WAITER_FIXTURE_NO_READY") == "1")
+{
+    Thread.Sleep(200);
+    return 82;
+}
+// Fixture-only separate mutex; never touches the user's PulseDeck GUI gate.
+using var gate = UpdateWindowGate.TryAcquire(@"Local\PulseDeck.Waiter.ReadyFixture." + Environment.ProcessId);
+bool accepted = UpdateReadyChannel.SendReadyAsync(Console.OpenStandardInput(), uiReady: true, gate,
+    TimeSpan.FromSeconds(4), CancellationToken.None).GetAwaiter().GetResult();
+if (!accepted) return 83;
+Thread.Sleep(750);
+return 0;
+
+}

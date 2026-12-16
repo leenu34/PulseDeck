@@ -1,0 +1,43 @@
+using System.Runtime.InteropServices;
+
+// Test project only, excluded from the portable app and its private waiter startup mode.
+internal static class FixtureSafety
+{
+    internal static void DisableProcessErrorUi()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            // Apply to this test process only; this writes no registry setting and
+            // does not change Windows Error Reporting for user processes.
+            _ = SetErrorMode(GetErrorMode() | 0x0001u | 0x0002u | 0x8000u);
+            _ = WerSetFlags(0x20u); // WER_FAULT_REPORTING_NO_UI
+        }
+        catch (Exception e) when (e is EntryPointNotFoundException or DllNotFoundException) { }
+    }
+
+    internal static void Report(Exception error)
+    {
+        // Test observations only. Never print secrets, process argv, or handoff
+        // record bytes. Nested diagnostics are only present in fixture builds.
+        string? profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        int level = 0;
+        for (Exception? e = error; e is not null && level < 6; e = e.InnerException, ++level)
+        {
+            string message = string.Concat(e.Message.Select(ch => char.IsControl(ch) ? ' ' : ch));
+            if (!string.IsNullOrEmpty(profile)) message = message.Replace(profile, "<profile>", StringComparison.OrdinalIgnoreCase);
+            if (message.Length > 380) message = message[..380] + "...";
+            Console.Error.WriteLine($"Waiter fixture[{level}]: {e.GetType().Name} (0x{e.HResult:X8}): {message}");
+            foreach (var frame in new System.Diagnostics.StackTrace(e, fNeedFileInfo: true).GetFrames().Take(5))
+            {
+                var method = frame.GetMethod();
+                if (method?.DeclaringType?.FullName is { } owner)
+                    Console.Error.WriteLine($"  {owner}.{method.Name} [line {frame.GetFileLineNumber()}]");
+            }
+        }
+    }
+
+    [DllImport("kernel32.dll")] static extern uint GetErrorMode();
+    [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode);
+    [DllImport("wer.dll")] static extern int WerSetFlags(uint flags);
+}

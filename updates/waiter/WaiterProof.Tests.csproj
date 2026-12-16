@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>WaiterProof.Tests</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NuGetAudit>false</NuGetAudit>
+    <DefineConstants>$(DefineConstants);PULSEDECK_WAITER_FIXTURE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="FixtureSafety.cstest" />
+    <Compile Include="../src/*.cs" Link="UpdateSource/%(Filename)%(Extension)" />
+    <Compile Include="../../app/UpdateRestart.cs" Link="AppSource/UpdateRestart.cs" />
+    <Compile Include="../../app/UpdateReady.cs" Link="AppSource/UpdateReady.cs" />
+  </ItemGroup>
+</Project>

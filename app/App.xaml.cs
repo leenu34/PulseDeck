@@ -2,24 +2,47 @@ using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using PulseDeck.Waiter;
 
 namespace PulseDeck;
 
 public partial class App : Application
 {
-    Mutex? windowGate;
-    bool ownsGate;
+    UpdateWindowGate? windowGate;
+    PortableRestartTransport? updateTransport;
+    readonly UpdateExitFence updateExitFence=new();
+
+    internal void LatchUnconfirmedUpdateRelease()=>updateExitFence.Latch();
+    internal void ConfirmReleasedUpdateShutdown()=>updateExitFence.Confirm();
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         var args=e.Args;
+        if(args.Length==1&&args[0]==WaiterHost.Argument)
+        {
+            if(!UpdateLauncherBridge.ProductionReady){Shutdown(2);return;}
+            using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            try
+            {
+                var ready=await UpdateLauncherBridge.RunWaiterAsync(timeout.Token);
+                Shutdown(ready==RestartOutcome.CandidateStarted?0:4);
+            }
+            catch{Shutdown(4);}
+            return;
+        }
+        if(args.Length==1&&args[0]==UpdateReadyChannel.CandidateArgument)
+        {
+            if(!UpdateLauncherBridge.ProductionReady){Shutdown(2);return;}
+            await OpenAuthenticatedCandidateAsync();
+            return;
+        }
         if(args.Length!=0)
         {
             if(args.Length is not (2 or 3)||args[0]!="--check"||
                 !Path.IsPathFullyQualified(args[1])||args[1].StartsWith(@"\\")||
                 !string.Equals(Path.GetExtension(args[1]),".png",StringComparison.OrdinalIgnoreCase)||
-                (args.Length==3&&args[2] is not ("osu" or "cs2" or "help" or "osu-pane" or "cs2-pane" or "switch")))
+                (args.Length==3&&args[2] is not ("osu" or "cs2" or "help" or "updates" or "osu-pane" or "cs2-pane" or "switch")))
             {Shutdown(2);return;}
             try
             {
@@ -49,10 +72,9 @@ public partial class App : Application
         }
         try
         {
-            windowGate=new Mutex(false,@"Local\PulseDeck.Unified.v1");
-            try{ownsGate=windowGate.WaitOne(0);}catch(AbandonedMutexException){ownsGate=true;}
-            if(!ownsGate){Shutdown(0);return;}
-            var main=new MainWindow(false,"osu");
+            windowGate=UpdateWindowGate.TryAcquire(UpdateWindowGate.GuiName);
+            if(windowGate==null){Shutdown(0);return;}
+            var main=CreateGui();
             MainWindow=main;
             ShutdownMode=ShutdownMode.OnMainWindowClose;
             main.Show();
@@ -60,9 +82,49 @@ public partial class App : Application
         catch{Shutdown(4);}
     }
 
+    MainWindow CreateGui()
+    {
+        // A bad or no-longer-applicable update environment must not break normal startup.
+        try {updateTransport=UpdateLauncherBridge.TryCreateOldTransport();}
+        catch {updateTransport=null;}
+        return new MainWindow(false,"osu",updateTransport);
+    }
+
+    async Task OpenAuthenticatedCandidateAsync()
+    {
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(14));
+        try
+        {
+            // Fixed private mode never opens UI unless actual waiter PID, creation
+            // identity, predecessor image path and one-use records authenticate.
+            using var input=Console.OpenStandardInput();
+            using var ready=await UpdateReadyChannel.AuthorizeCandidateAsync(input,
+                TimeSpan.FromSeconds(6),limit.Token,UpdateLauncherBridge.IsExpectedWaiterParent);
+            if(ready==null||!UpdateLauncherBridge.NoOpenLegacyOrGame()){Shutdown(4);return;}
+            windowGate=UpdateWindowGate.TryAcquire(UpdateWindowGate.GuiName);
+            if(windowGate==null){Shutdown(4);return;}
+            var main=CreateGui();
+            MainWindow=main;
+            var rendered=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            main.ContentRendered+=(_,_)=>rendered.TrySetResult(true);
+            main.Closed+=(_,_)=>rendered.TrySetResult(false);
+            main.IsEnabled=false;
+            main.Show();
+            if(!await rendered.Task.WaitAsync(limit.Token)||!main.IsVisible||
+                !await ready.ConfirmAfterRenderAsync(true,windowGate,TimeSpan.FromSeconds(4),limit.Token))
+            {Shutdown(4);return;}
+            ShutdownMode=ShutdownMode.OnMainWindowClose;
+            main.IsEnabled=true;
+        }
+        catch{Shutdown(4);}
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
-        if(ownsGate)windowGate?.ReleaseMutex();
+        // If RELEASE may have escaped but a clean own restart was not confirmed,
+        // the waiting helper may never treat this process exit as successful.
+        e.ApplicationExitCode=updateExitFence.Enforce(e.ApplicationExitCode);
+        updateTransport?.Dispose();
         windowGate?.Dispose();
         base.OnExit(e);
     }

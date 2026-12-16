@@ -24,3 +24,5 @@
 /shell-check-*/
 
 **/.qa/
+
+/candidate-check-*/
