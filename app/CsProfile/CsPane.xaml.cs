@@ -444,7 +444,7 @@ public partial class CsPane:UserControl {
         bool death=kind==CsEvent.Death;
         double strength=Math.Clamp(Power.Value,5,MotorLimit(allowHundredThisRun)*100)*(death?1:.7)/100;
         var rhythm=death?DeathRhythm(nextDeathRhythm):
-            ("",new[]{(int)Math.Round(Math.Clamp(Duration.Value,40,250)*.7)});
+            ("",new[]{Math.Clamp((int)Math.Round(Duration.Value),MinDamagePulseMs,MaxDamagePulseMs)});
         var (label,steps)=rhythm;
         int envelope=death?DeathEnvelope(steps):0;
         if(death){

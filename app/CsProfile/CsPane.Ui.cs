@@ -9,6 +9,9 @@ namespace PulseDeck.CsProfile;
 
 public partial class CsPane
 {
+    private const int MinDamagePulseMs = 40, MaxDamagePulseMs = 500;
+    public static double DamagePulseSliderMaximum => MaxDamagePulseMs;
+
     // Do not store an active mode, a selected device or connection credentials.
     private readonly DispatcherTimer uiRefresh = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly DispatcherTimer uiSave = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(550) };
@@ -79,7 +82,7 @@ public partial class CsPane
             !root.TryGetProperty("power", out var p) || p.ValueKind != JsonValueKind.Number ||
             !p.TryGetInt32(out int power) || power is < 5 or > 40 || power % 5 != 0 ||
             !root.TryGetProperty("duration", out var d) || d.ValueKind != JsonValueKind.Number ||
-            !d.TryGetInt32(out int duration) || duration is < 40 or > 250 || duration % 10 != 0)
+            !d.TryGetInt32(out int duration) || duration is < MinDamagePulseMs or > MaxDamagePulseMs || duration % 10 != 0)
             throw new InvalidDataException();
         return (power, duration);
     }
