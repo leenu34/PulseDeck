@@ -101,7 +101,7 @@
       </Border>
       <TextBlock Text="PulseDeck" Margin="12,-3,0,0" FontSize="25" FontWeight="Bold" DockPanel.Dock="Left"/>
       <Border Margin="13,0,0,0" CornerRadius="5" Height="24" Padding="8,0" Background="#23262B" VerticalAlignment="Center" DockPanel.Dock="Left">
-       <TextBlock Text="ALPHA  09" FontSize="11" Foreground="#B6BCC8" FontWeight="SemiBold"/>
+       <TextBlock x:Name="HeaderVersion" FontSize="11" Foreground="#B6BCC8" FontWeight="SemiBold"/>
       </Border>
       <Button x:Name="HelpButton" DockPanel.Dock="Right" Height="38" Click="OpenHelp" Padding="14,6" FontSize="14" Background="#1B1D22">
        <StackPanel Orientation="Horizontal">
@@ -221,7 +221,7 @@
       <TextBlock FontSize="15" FontWeight="SemiBold" Text="Остановить или сменить профиль"/>
       <TextBlock FontSize="14" Margin="0,7,0,0" Foreground="#C8CDD7" TextWrapping="Wrap" LineHeight="20"
          Text="«Стоп» отключает реакцию. Кнопка «К играм» завершает профиль перед выходом на главный экран. При закрытии PulseDeck также завершает профиль."/>
-      <TextBlock FontSize="13" Margin="0,13,0,0" Foreground="#A5ADB9" Text="PulseDeck 0.1.0-alpha.9   ·   Автообновление не настроено"/>
+      <TextBlock x:Name="HelpVersion" FontSize="13" Margin="0,13,0,0" Foreground="#A5ADB9" TextWrapping="Wrap"/>
       <Button x:Name="Dismiss" Margin="0,21,0,0" Click="CloseHelp" Background="#86F4CC" Foreground="#10241C" Height="42" Content="Готово"/>
      </StackPanel>
     </Border>
@@ -236,22 +236,22 @@
         <TextBlock x:Name="UpdateBadge" Text="НЕДОСТУПНО" Foreground="#FFD197" FontSize="11" FontWeight="Bold"/>
        </Border>
       </Grid>
-      <TextBlock x:Name="UpdateVersion" Style="{StaticResource Minor}" Margin="0,8,0,0" Text="Текущая версия: 0.1.0-alpha.9"/>
+      <TextBlock x:Name="UpdateVersion" Style="{StaticResource Minor}" Margin="0,8,0,0"/>
       <Border Margin="0,20,0,0" CornerRadius="12" Background="#27251F" BorderBrush="#493E2C" BorderThickness="1" Padding="16">
        <StackPanel>
-        <TextBlock x:Name="UpdateHeadline" Text="Источник обновлений не настроен" FontSize="16" Foreground="#FFD197" FontWeight="SemiBold"/>
+        <TextBlock x:Name="UpdateHeadline" Text="Канал обновлений не настроен" FontSize="16" Foreground="#FFD197" FontWeight="SemiBold"/>
         <TextBlock x:Name="UpdateDetails" FontSize="14" Foreground="#DBD1C2" Margin="0,6,0,0" TextWrapping="Wrap" LineHeight="21"
-          Text="Для обновления из приложения нужен доверенный источник, ключ проверки подписи и проверенная установка с откатом. Сейчас PulseDeck ничего не скачивает и не запускает."/>
+          Text="В этой сборке PulseDeck не скачивает и не устанавливает обновления. Текущая версия продолжит работать."/>
        </StackPanel>
       </Border>
       <TextBlock Text="Перед установкой" FontSize="16" FontWeight="SemiBold" Margin="0,19,0,0"/>
       <TextBlock FontSize="14" Margin="0,6,0,0" Foreground="#C8CDD7" TextWrapping="Wrap" LineHeight="21"
-        Text="Обновление можно будет запускать только вручную после выхода из игры и завершения активного профиля."/>
+        Text="Когда обновление доступно, запусти его вручную после закрытия игры и завершения активного профиля."/>
       <Grid Margin="0,25,0,0">
        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="136"/></Grid.ColumnDefinitions>
        <Button x:Name="UpdateAction" Height="42" IsEnabled="False" Visibility="Collapsed" Click="ApplyUpdateClicked" Background="#86F4CC" Foreground="#10241C"
          AutomationProperties.HelpText="Обновление отключено, потому что доверенный источник и установка с откатом не настроены."
-         Content="Скачать и перезапустить"/>
+         Content="Проверить и обновить"/>
        <Button x:Name="DismissUpdates" Grid.Column="2" Height="42" Click="CloseUpdates" Content="К профилям"/>
       </Grid>
      </StackPanel>
@@ -319,8 +319,21 @@
         <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="154"/>
         <ColumnDefinition Width="10"/><ColumnDefinition Width="146"/>
        </Grid.ColumnDefinitions>
-       <Button x:Name="ScanDevicesButton" Height="42" IsEnabled="False" Click="ScanDevicesClicked"
-         Background="#86F4CC" Foreground="#10241C" Content="Сканировать"/>
+       <Button x:Name="ScanDevicesButton" Height="42" IsEnabled="False" Click="ScanDevicesClicked" ToolTipService.ShowOnDisabled="True"
+         Content="Сканировать">
+        <Button.Style>
+         <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+          <Setter Property="Background" Value="#86F4CC"/>
+          <Setter Property="Foreground" Value="#10241C"/>
+          <Style.Triggers>
+           <Trigger Property="IsEnabled" Value="False">
+            <Setter Property="Background" Value="#3A3C43"/>
+            <Setter Property="Foreground" Value="#D0D2DA"/>
+           </Trigger>
+          </Style.Triggers>
+         </Style>
+        </Button.Style>
+       </Button>
        <Button x:Name="SelectDeviceButton" Grid.Column="2" Height="42" IsEnabled="False" Click="SelectDeviceClicked" Content="Выбрать"/>
        <Button x:Name="DismissDevices" Grid.Column="4" Height="42" Click="CloseDevices" Content="К профилям"/>
       </Grid>

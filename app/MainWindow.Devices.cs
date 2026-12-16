@@ -15,6 +15,7 @@ internal sealed class ProfileDevicePickerRequest(FrameworkElement origin,bool se
 
 public partial class MainWindow
 {
+    const string ScanNeedsEmbedded="Общий поиск недоступен: в этой сборке не настроен встроенный Intiface. С Intiface Central можно подключиться внутри игрового профиля.";
     readonly IDevicePanelController? devicePanel;
     IReadOnlyList<DeviceBackend.DeviceCatalogItem> deviceRows=Array.Empty<DeviceBackend.DeviceCatalogItem>();
     CancellationTokenSource? deviceScanCancellation;
@@ -37,7 +38,7 @@ public partial class MainWindow
             Home.IsEnabled=false;
             DevicePanelStatus.Text=devicePanel?.ScanEnabled==true?
                 (deviceRows.Count==0?"Нажми «Сканировать», чтобы найти устройства.":"Результат последнего поиска. Можно сканировать заново."):
-                "Встроенный Intiface недоступен в этом комплекте. Здесь Central не запускается.";
+                ScanNeedsEmbedded;
             RefreshDevicePanel();
             if(!preview)DismissDevices.Focus();
             return;
@@ -117,6 +118,12 @@ public partial class MainWindow
         bool current=item!=null&&deviceRows.Any(x=>ReferenceEquals(x,item));
         ScanDevicesButton.IsEnabled=!deviceScanBusy&&!busy&&!closed&&devicePanel?.ScanEnabled==true;
         ScanDevicesButton.Content=deviceScanBusy?"Сканирую…":"Сканировать";
+        string scanHelp=devicePanel?.ScanEnabled!=true?ScanNeedsEmbedded:
+            closed?"PulseDeck закрывается.":deviceScanBusy?"Поиск уже выполняется.":
+            busy?"Подожди завершения текущего действия PulseDeck.":
+            "Найти устройства через встроенный Intiface, не включая вибрацию.";
+        ScanDevicesButton.ToolTip=scanHelp;
+        System.Windows.Automation.AutomationProperties.SetHelpText(ScanDevicesButton,scanHelp);
         OpenProfileWithoutDevice.IsEnabled=deviceCatalogRoute.HasValue&&!deviceScanBusy&&!busy&&!closed;
         SelectDeviceButton.IsEnabled=!deviceScanBusy&&!busy&&!closed&&devicePanel?.SupportsSelection==true&&
             current&&item!.CanVibrate;

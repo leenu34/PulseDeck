@@ -51,6 +51,7 @@ public partial class MainWindow : Window
         updateTransport = check ? null : transport;
         devicePanel=catalog??(check?null:new ProductDevicePanelController());
         InitializeComponent();
+        ApplyVersionLabels();
         AddHandler(ProfileDevicePickerRequest.OpenEvent,new RoutedEventHandler(OpenDevicePickerFromProfile));
         BuildCards();
         if (!check)
@@ -72,6 +73,20 @@ public partial class MainWindow : Window
         if (choice=="help") ShowHelp(true);
         if (choice=="updates") ShowUpdates(true);
         if (choice=="devices") ShowDevices(true);
+    }
+
+    void ApplyVersionLabels()
+    {
+        string? version;
+        try { version=UpdateLauncherBridge.CompiledVersion(); }
+        catch(InvalidDataException) { version=null; }
+
+        HeaderVersion.Text=VersionTag.Text=version??"Версия неизвестна";
+        string current=version==null?"Версия PulseDeck не определена":$"PulseDeck {version}";
+        string updates=updateTransport?.ProductionReady==true?"Обновление запускается вручную":
+            "Обновление из приложения недоступно";
+        HelpVersion.Text=$"{current} · {updates}";
+        UpdateVersion.Text=version==null?"Текущая версия не определена":$"Текущая версия: {version}";
     }
 
     static TextBlock Text(string text,double size, Brush? foreground=null, bool bold=false)
@@ -240,7 +255,6 @@ public partial class MainWindow : Window
             card.Dot.Fill=!available?Amber:Green;
         }
         bool osu=selected?.GameId=="osu", cs=selected?.GameId=="cs2", ready=selected!=null&&(!osu||osuAvailable);
-        VersionTag.Text="ALPHA 09";
         ModuleTitle.Text=selected?.Title??"Нет профиля";
         ModuleInfo.Text=osu?(osuAvailable?"tosu запускается в фоне":tosuHelp):cs?"Урон и три ритма для смерти":"Встроенный игровой профиль";
         ModuleInfo.Foreground=ready?Gray:Amber;
