@@ -149,7 +149,7 @@ static class PowerChecks
                     }
                     else
                     {
-                        Set(pane,"hasFocusedRun",true);Call(pane,"FocusLost");
+                        Set(pane,"hasFocusedRun",true);Call(pane,"SourceLost","unverified live source","synthetic stale GSI");
                     }
                     await (Task)Read(pane,"stopTask")!;
                     break;
@@ -175,7 +175,8 @@ static class PowerChecks
         var fresh=Pane(isOsu,true);
         Default(fresh,"new pane after "+action,true);
         await Stop(fresh);
-        Console.WriteLine("PASS "+(isOsu?"osu!":"CS2")+" "+action+" cleared manual opt-in and disabled output");
+        string boundary=!isOsu&&action=="focus"?"untrusted live source":action;
+        Console.WriteLine("PASS "+(isOsu?"osu!":"CS2")+" "+boundary+" cleared manual opt-in and disabled output");
     }
     static async Task SwitchCases()
     {

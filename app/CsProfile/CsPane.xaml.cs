@@ -6,6 +6,8 @@ using System.Windows.Threading;
 using System.Text.Json.Nodes;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using Buttplug.Client;
 using PulseDeck.Session;
@@ -58,7 +60,7 @@ public partial class CsPane:UserControl {
         ClearSessionLimit();
         Dry.IsChecked=true;
         PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Escape){e.Handled=true;Halt(this,e);}};
-        watchdog.Tick+=(_,_)=>Watchdog(lastFrame!=null && CsForeground(), Environment.TickCount64);
+        watchdog.Tick+=(_,_)=>WatchdogCore(ForegroundPid(),false,Environment.TickCount64);
         LockControls();
     }
 
@@ -142,16 +144,64 @@ public partial class CsPane:UserControl {
             if(!closing)LockControls();
         }
     }
+
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle,out uint pid);
-    static bool CsForeground(){
-        try{
-            var window=GetForegroundWindow();
-            if(window==IntPtr.Zero || GetWindowThreadProcessId(window,out var pid)==0 || pid==0)return false;
-            using var p=Process.GetProcessById((int)pid);
-            return string.Equals(p.ProcessName,"cs2",StringComparison.OrdinalIgnoreCase);
-        }catch{return false;}
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern SafeProcessHandle OpenProcess(uint access,[MarshalAs(UnmanagedType.Bool)] bool inherit,uint pid);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool QueryFullProcessImageName(SafeProcessHandle process,uint flags,StringBuilder name,ref uint size);
+    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(SafeProcessHandle handle,uint ms);
+
+    uint gamePid;
+    SafeProcessHandle? gameProcess;
+    static uint ForegroundPid(){
+        var window=GetForegroundWindow();
+        return window!=IntPtr.Zero && GetWindowThreadProcessId(window,out var pid)!=0?pid:0;
     }
+    static SafeProcessHandle? OpenCsProcess(uint pid){
+        if(pid==0)return null;
+        // Query image name and wait for exit only; never open process memory or request write access.
+        const uint QueryLimited=0x1000,Synchronize=0x00100000,WaitTimeout=258;
+        var handle=OpenProcess(QueryLimited|Synchronize,false,pid);
+        try{
+            if(handle.IsInvalid)return null;
+            var image=new StringBuilder(1024);
+            uint size=(uint)image.Capacity;
+            if(!QueryFullProcessImageName(handle,0,image,ref size) ||
+                !string.Equals(Path.GetFileName(image.ToString()),"cs2.exe",StringComparison.OrdinalIgnoreCase) ||
+                WaitForSingleObject(handle,0)!=WaitTimeout)return null;
+            var verified=handle;
+            handle=null!;
+            return verified;
+        }catch{return null;}
+        finally{handle?.Dispose();}
+    }
+    bool BoundProcessAlive(bool fixtureAlive)=>gamePid==0 || (selfCheck?fixtureAlive:
+        gameProcess is {IsInvalid:false,IsClosed:false} h && WaitForSingleObject(h,0)==258);
+    void ClearGameIdentity(){
+        gamePid=0;gameProcess?.Dispose();gameProcess=null;
+    }
+    bool ObserveForeground(uint candidate,bool fixtureAlive,bool mayBind){
+        if(running && !BoundProcessAlive(fixtureAlive)){
+            SourceLost("CS2 закрыта","игровой процесс завершился");return false;
+        }
+        if(candidate==0)return false;
+        if(running && gamePid==candidate)return true;
+        var verified=selfCheck?null:OpenCsProcess(candidate);
+        if(!selfCheck && verified==null)return false;
+        if(running && gamePid!=0){
+            verified?.Dispose();
+            SourceLost("Новый процесс CS2","CS2 запущена заново или сменился процесс");return false;
+        }
+        if(running && mayBind){
+            gamePid=candidate;gameProcess=verified;return true;
+        }
+        verified?.Dispose();
+        return true;
+    }
+    bool SameBoundGameFocused()=>gamePid!=0 && ForegroundPid()==gamePid && BoundProcessAlive(false);
     // Older osu! builds have no shared mutex. Don't compete for a device or close other apps.
     static bool OtherLinkRunning()=>PulseDeck.Session.LegacyGuard.IsBlocked();
     bool Conflict(){
@@ -166,7 +216,7 @@ public partial class CsPane:UserControl {
 
     // Keep ordered snapshots: collapsing to the latest could hide a death/round transition.
     // Bound the inbox and fail closed on overload rather than playing a delayed burst.
-    readonly record struct PendingFrame(JsonObject Frame,long Generation,long Received,long ReceiptStamp,bool Focused);
+    readonly record struct PendingFrame(JsonObject Frame,long Generation,long Received,long ReceiptStamp,uint ForegroundPid);
     const int InboxLimit=24, InboxSlice=6;
     const DispatcherPriority TelemetryPriority=DispatcherPriority.Input;
     readonly object inboxLock=new();
@@ -179,12 +229,12 @@ public partial class CsPane:UserControl {
 
     void Receive(JsonObject frame){
         long stamp=Stopwatch.GetTimestamp(),received=Environment.TickCount64,generation=Interlocked.Read(ref epoch);
-        Enqueue(new(frame,generation,received,stamp,CsForeground()));
+        Enqueue(new(frame,generation,received,stamp,ForegroundPid()));
     }
 
     internal void ReceiveSampleForCheck(JsonObject frame,bool focused,long? received=null){
         if(!selfCheck)throw new InvalidOperationException();
-        Enqueue(new(frame,Interlocked.Read(ref epoch),received??Environment.TickCount64,Stopwatch.GetTimestamp(),focused));
+        Enqueue(new(frame,Interlocked.Read(ref epoch),received??Environment.TickCount64,Stopwatch.GetTimestamp(),focused?1u:0u));
     }
 
     void Enqueue(PendingFrame sample){
@@ -224,9 +274,11 @@ public partial class CsPane:UserControl {
                     if(lag>MaxDispatchAgeMs){SourceLost("Задержка GSI","данные CS2 поступили слишком поздно");continue;}
                     var utc=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     var frame=sample.Frame;
-                    if(frame["provider"]?["timestamp"] is not JsonValue ts || !ts.TryGetValue<long>(out var t)
-                        || t<utc-3 || t>utc+3){SourceLost("Устаревшие данные CS2","потеряны свежие данные CS2");continue;}
-                    ApplyGameFrame(frame,sample.Focused && (selfCheck || CsForeground()),sample.Received,sample.ReceiptStamp);
+                    if(!CsTracker.TryReadProviderTimestamp(frame,out var t) || t<utc-3 || t>utc+3){
+                        SourceLost("Устаревшие данные CS2","потеряны свежие данные CS2");continue;
+                    }
+                    uint current=selfCheck?sample.ForegroundPid:ForegroundPid();
+                    ApplyGameFrame(frame,current==sample.ForegroundPid?current:0u,selfCheck,sample.Received,sample.ReceiptStamp);
                 }catch{SourceLost("Ошибка данных GSI","некорректные данные CS2");}
             }
         }finally{
@@ -394,9 +446,13 @@ public partial class CsPane:UserControl {
             }
             selected=d.Index;activeDevice=d;
             send=async x=>{
-                if(!ValidMotorCommand(x,allowHundred))throw new IOException("Недопустимая мощность для альфа-версии PulseDeck.");
+                if(x>0 && !SameBoundGameFocused()){
+                    if(running && !ObserveForeground(ForegroundPid(),false,mayBind:false) && running)FocusLost();
+                    throw new MotionNotDispatchedException();
+                }
+                if(!ValidMotorCommand(x,allowHundredThisRun))throw new IOException("Недопустимая мощность для альфа-версии PulseDeck.");
                 if(!ReferenceEquals(c,client)||!ReferenceEquals(d,activeDevice)
-                    ||(x>0&&(deviceConnection?.IsSafe==false||!running||closing||stopping||wasPaused||!ConnectedToSelection()||!CsForeground())))
+                    ||(x>0&&(deviceConnection?.IsSafe==false||!running||closing||stopping||wasPaused||!ConnectedToSelection())))
                     throw new IOException("Сеанс устройства завершён.");
                 // Each command has its own deadline. Never pass the cancelled pulse token to zero.
                 using var deadline=new CancellationTokenSource(CommandTimeout);
@@ -416,6 +472,8 @@ public partial class CsPane:UserControl {
         Interlocked.Increment(ref epoch);
         tracker.Reset();
         allowHundredThisRun=allowHundred;
+        ClearGameIdentity();confirmedLobby=false;latestProvider=resumeAfterProvider=0;
+        focusReturnedAt=lastFrame=null;
         cancel=new();running=true;wasPaused=true;hasFocusedRun=false;
         a=b=nextDeathRhythm=0;Hits.Text=Miss.Text="0";
         acceptedPulses=busyMissSamples=0;
@@ -430,6 +488,7 @@ public partial class CsPane:UserControl {
     async Task DrainRun(){
         running=false;stopping=true;cancel?.Cancel();ClearSessionLimit();LockControls();
         Interlocked.Increment(ref epoch);tracker.Reset();activeDamage=null;
+        ClearGameIdentity();confirmedLobby=false;latestProvider=resumeAfterProvider=0;focusReturnedAt=lastFrame=null;
         Footer.Text="Остановлено. Последние счётчики сохранены в окне.";
         outputReason="Остановлено";
         await pulse;
@@ -451,6 +510,7 @@ public partial class CsPane:UserControl {
         Footer.Text="Реакция отключена. Если вибрация не прекратилась, останови Engine в Intiface.";
         outputReason="Потеря связи или команда не подтверждена";
     }
+    sealed class MotionNotDispatchedException:Exception{}
     // Do not wait for the WPF message pump to send zero: even a stalled UI must not
     // extend a pulse. Only the outer method updates counters and controls on the UI.
     static async Task<(bool failed,bool acknowledged,bool zeroConfirmed,bool positiveAttempted,double? dispatchMs)> Drive(
@@ -470,14 +530,21 @@ public partial class CsPane:UserControl {
             start=command(strength);
             if(await Task.WhenAny(start,duration).ConfigureAwait(false)==start)await start.ConfigureAwait(false);
             await duration.ConfigureAwait(false);
-        }catch(OperationCanceledException) when(token.IsCancellationRequested){}catch{failed=true;}
+        }catch(MotionNotDispatchedException){}
+        catch(OperationCanceledException) when(token.IsCancellationRequested){}catch{failed=true;}
         finally{
+            bool suppressed=start?.Exception?.InnerException is MotionNotDispatchedException;
             acknowledged=start?.IsCompletedSuccessfully==true;
-            await Zero().ConfigureAwait(false);
-            if(start!=null && !acknowledged){
-                // If a positive request arrived late, issue a second zero once it settles.
-                try{await start.WaitAsync(CommandTimeout).ConfigureAwait(false);acknowledged=true;}catch{failed=true;}
+            if(suppressed){
+                // The exact final guard ran before the SDK call. An earlier beat was already at verified zero.
+                positiveAttempted=false;zeroConfirmed=true;
+            }else{
                 await Zero().ConfigureAwait(false);
+                if(start!=null && !acknowledged){
+                    // If a positive request arrived late, issue a second zero once it settles.
+                    try{await start.WaitAsync(CommandTimeout).ConfigureAwait(false);acknowledged=true;}catch{failed=true;}
+                    await Zero().ConfigureAwait(false);
+                }
             }
         }
         return (failed,acknowledged,zeroConfirmed && (start==null || start.IsCompleted),positiveAttempted,dispatchMs);
@@ -499,7 +566,7 @@ public partial class CsPane:UserControl {
             generation!=epoch || !ReferenceEquals(command,send) || lastFrame is not long frame)
             return false;
         return selfCheck || (Environment.TickCount64-frame<StaleMs &&
-            ConnectedToSelection() && CsForeground() && !Conflict());
+            ConnectedToSelection() && SameBoundGameFocused() && !Conflict());
     }
     async Task<bool> Pulse(Func<double,Task> command,CsEvent kind,CancellationToken token,
         long receiptTick,long receiptStamp,int firstDeathAgeLimit=MaxDispatchAgeMs){
@@ -579,7 +646,7 @@ public partial class CsPane:UserControl {
             !ReferenceEquals(command,send) || !ReferenceEquals(device,activeDevice)){
             RecordDeath("Не запущено: остановка урона или состояние игры");return;
         }
-        if(!selfCheck && (device==null || Conflict() || !ConnectedToSelection() || !CsForeground())){
+        if(!selfCheck && (device==null || Conflict() || !ConnectedToSelection() || !SameBoundGameFocused())){
             RecordDeath("Не запущено: фокус, устройство или конфликт");return;
         }
         if(Environment.TickCount64-eventTime>DeathPreemptAgeMs){
@@ -591,6 +658,11 @@ public partial class CsPane:UserControl {
         await Pulse(command,CsEvent.Death,token,eventTime,receiptStamp,DeathPreemptAgeMs);
     }
 
+
+    bool confirmedLobby;
+    long latestProvider, resumeAfterProvider;
+    long? focusReturnedAt;
+
     void ResetTracking(string why){
         tracker.Reset();activeDamage=null;
         if(running && !wasPaused)Interlocked.Increment(ref epoch);
@@ -600,9 +672,31 @@ public partial class CsPane:UserControl {
         Mode.Text="CS2";
         if(running)outputReason=why;
     }
-    void FocusLost()=>SourceLost("CS2 не в фокусе","CS2 потеряла фокус");
+    void SuspendSession(string why,bool lobby){
+        if(!running){ResetTracking(why);return;}
+        if(!wasPaused){
+            // Invalidate queued snapshots and preemption tasks before canceling the active pattern.
+            resumeAfterProvider=Math.Max(resumeAfterProvider,latestProvider);
+            ResetTracking(why);
+            if(allowHundredThisRun)ClearSessionLimit();
+        }else{
+            Status.Text=outputReason=why;
+            Mode.Text="CS2";
+        }
+        confirmedLobby|=lobby;
+        if(lobby)focusReturnedAt=null;
+        Footer.Text=confirmedLobby?"Реакция на паузе. Возобновится в новом матче CS2.":
+            "Реакция на паузе. Вернись в ту же CS2: жду свежие данные игры.";
+    }
+    void FocusLost(){
+        if(running && gamePid==0 && hasFocusedRun){
+            SourceLost("CS2 не в фокусе","потерян игровой процесс");return;
+        }
+        focusReturnedAt=null;
+        SuspendSession("CS2 не в фокусе",false);
+    }
     void SourceLost(string status,string reason){
-        bool wasLive=running && hasFocusedRun;
+        bool wasLive=running && (gamePid!=0 || hasFocusedRun);
         ResetTracking(status);
         if(wasLive){
             _=StopRun();
@@ -610,7 +704,13 @@ public partial class CsPane:UserControl {
         }
     }
 
-    void Watchdog(bool foreground,long now){
+    // Existing fixture entry point intentionally never queries Windows.
+    void Watchdog(bool foreground,long now)=>WatchdogForCheck(foreground?1u:0u,true,now);
+    internal void WatchdogForCheck(uint foregroundPid,bool boundProcessAlive,long now){
+        if(!selfCheck)throw new InvalidOperationException();
+        WatchdogCore(foregroundPid,boundProcessAlive,now);
+    }
+    void WatchdogCore(uint foregroundPid,bool boundProcessAlive,long now){
         if(closing)return;
         if(running && selected!=null){
             if((deviceConnection?.IsSafe==false||!ConnectedToSelection())){FaultDevice();return;}
@@ -619,38 +719,96 @@ public partial class CsPane:UserControl {
                 if(Conflict())return;
             }
         }
-        if(!foreground && running && hasFocusedRun){FocusLost();return;}
+        if(running && gamePid!=0){
+            bool foreground=ObserveForeground(foregroundPid,boundProcessAlive,mayBind:false);
+            if(!running)return;
+            if(!foreground){FocusLost();return;}
+            if(wasPaused && !confirmedLobby){
+                focusReturnedAt??=now;
+                var recent=Math.Max(focusReturnedAt.Value,lastFrame??long.MinValue);
+                if(now-recent>=StaleMs){
+                    lastFrame=null;gsiDetail="GSI: нет свежих данных после возврата в CS2";
+                    SourceLost("Нет данных CS2","нет свежих данных после возврата в CS2");return;
+                }
+            }
+        }
         if(lastFrame is not long previous)return;
         long age=Math.Max(0,now-previous);
         if(age>=StaleMs){
-            lastFrame=null;gsiDetail="GSI: нет данных более 3 с";
-            SourceLost("Нет данных CS2","нет свежих данных CS2");
+            lastFrame=null;
+            gsiDetail=confirmedLobby?"GSI: жду следующего матча":"GSI: нет данных более 3 с";
+            if(running && !wasPaused)SourceLost("Нет данных CS2","нет свежих данных CS2");
         }else{
             gsiDetail=$"GSI: 127.0.0.1:37942 · {age} мс назад · вход → обработка {ingressLagMs:F1} мс";
-            if(!foreground)FocusLost();
         }
     }
-    // Kept as the clock-controlled, no-hardware fixture entry point.
-    void UpdateGame(JsonObject frame,bool foreground,long now)=>
-        ApplyGameFrame(frame,foreground,now,Stopwatch.GetTimestamp());
+    // Existing and process-aware fixtures feed the same classifier without a socket.
+    void UpdateGame(JsonObject frame,bool foreground,long now)=>UpdateGameForCheck(frame,foreground?1u:0u,true,now);
+    internal void UpdateGameForCheck(JsonObject frame,uint foregroundPid,bool boundProcessAlive,long now){
+        if(!selfCheck)throw new InvalidOperationException();
+        ApplyGameFrame(frame,foregroundPid,boundProcessAlive,now,Stopwatch.GetTimestamp());
+    }
 
-    void ApplyGameFrame(JsonObject frame,bool foreground,long now,long receiptStamp){
+    void ApplyGameFrame(JsonObject frame,uint foregroundPid,bool boundProcessAlive,long now,long receiptStamp){
         if(closing)return;
-        if(lastFrame is long prev && now-prev>=StaleMs){lastFrame=null;SourceLost("Перерыв GSI","нет свежих данных CS2");}
-        if(!foreground){FocusLost();return;}
+        bool previouslyArmed=running;
+        bool trusted=CsTracker.TryReadProviderTimestamp(frame,out long providerStamp);
+        bool foreground=ObserveForeground(foregroundPid,boundProcessAlive,mayBind:trusted);
+        if(previouslyArmed && !running)return; // exit or another cs2.exe cannot make this frame a new arm
+        if(!trusted){
+            SourceLost("Неверные данные CS2","источник данных CS2 не подтверждён");return;
+        }
+        if(providerStamp<latestProvider)return; // don't admit an out-of-order snapshot after suspension
+        if(foreground && running && !wasPaused && lastFrame is long prev && now-prev>=StaleMs){
+            lastFrame=null;SourceLost("Перерыв GSI","нет свежих данных CS2");return;
+        }
+        if(CsTracker.IsKnownLobby(frame) && (foreground || running && gamePid!=0)){
+            SuspendSession("Ожидание матча CS2",true);
+            if(running)resumeAfterProvider=Math.Max(resumeAfterProvider,providerStamp);
+            latestProvider=providerStamp;lastFrame=now;
+            return;
+        }
+        if(!foreground){
+            FocusLost();
+            if(running && gamePid!=0){
+                latestProvider=providerStamp;
+                resumeAfterProvider=Math.Max(resumeAfterProvider,providerStamp);
+            }
+            return;
+        }
+        if(running && wasPaused && !confirmedLobby && focusReturnedAt is long reentry &&
+            now-Math.Max(reentry,lastFrame??long.MinValue)>=StaleMs){
+            lastFrame=null;SourceLost("Перерыв GSI","нет свежих данных после возврата в CS2");return;
+        }
+        if(running && wasPaused){
+            // An OFF ACK (including the late-ON guard) must settle before even accepting a baseline.
+            if(outputUnconfirmed || pulse.IsFaulted){FaultDevice();return;}
+            if(!pulse.IsCompleted){
+                latestProvider=providerStamp;lastFrame=now;
+                resumeAfterProvider=Math.Max(resumeAfterProvider,providerStamp);
+                return;
+            }
+            if(providerStamp<=resumeAfterProvider)return;
+        }
         var sample=tracker.Update(frame);
         if(sample.Ignored)return;
-        lastFrame=now;
-        if(!sample.Active){ResetTracking(sample.Status);return;}
+        latestProvider=providerStamp;lastFrame=now;
+        if(!sample.Active){SuspendSession(sample.Status,false);return;}
         Status.Text=sample.Status;
         Mode.Text=$"{sample.Hp} HP";
         if(!running)return;
         hasFocusedRun=true;
         if(selected!=null && (deviceConnection?.IsSafe==false||!ConnectedToSelection())){FaultDevice();return;}
         if(sample.Reset || wasPaused){
-            // First valid packet after a boundary is the new baseline, never a trigger.
+            // The first valid packet after a boundary is the new baseline, never a trigger.
+            if(!pulse.IsCompleted){
+                SuspendSession("Смена раунда CS2",false);return;
+            }
             activeDamage=null;cancel?.Cancel();cancel?.Dispose();cancel=new();wasPaused=false;
+            confirmedLobby=false;focusReturnedAt=null;
             outputReason="Жду нового события";
+            Footer.Text=send==null?"Проверка без вибрации. Реакция на новые события.":
+                "Реакция включена. Для остановки вернись сюда и нажми Esc.";
             return;
         }
         if(sample.Event==CsEvent.None)return;
@@ -721,9 +879,10 @@ public partial class CsPane:UserControl {
         double[] Beats(int count,double power)=>Enumerable.Range(0,count).SelectMany(_=>new[]{power,0.0}).ToArray();
         if(b!=1 || !commands.SequenceEqual(new[]{.14,0}.Concat(Beats(4,.2))))throw new Exception("Death");
         frame["map"]!["round"]=2;
-        Frame(100);Frame(90);Watchdog(false,now);await stopTask;
-        if(running || Dry.IsChecked!=true || commands.Count!=12 || commands.Last()!=0)throw new Exception("Focus must disarm");
-        Frame(70);if(commands.Count!=12)throw new Exception("Focus restored without manual re-arm");
+        Frame(100);Frame(90);Watchdog(false,now);await pulse;
+        if(!running || !wasPaused || commands.Count!=12 || commands.Last()!=0)throw new Exception("Focus must suspend and drain");
+        Frame(70);if(commands.Count!=12)throw new Exception("Same-second old frame restarted output");
+        await StopRun();
         StartRun(this,new RoutedEventArgs());
         nextDeathRhythm=1;
         send=x=>{lock(commands)commands.Add(x);return Task.CompletedTask;};

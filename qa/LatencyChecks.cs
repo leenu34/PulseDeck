@@ -174,9 +174,9 @@ static class LatencyChecks
             "anchored active/idle/backoff cadence");
         Console.WriteLine("PASS osu! paired source, transition fields, replay/spectator/unknown, active/idle/backoff");
     }
-    static async Task QueueSafety()
+    static async Task QueueSafety(bool historical)
     {
-        foreach(string variant in new[]{"overflow","stale","focus"})
+        foreach(string variant in historical?new[]{"overflow","stale","focus"}:new[]{"overflow","stale"})
         {
             var pane=new CsPane(true);
             Start(pane);
@@ -248,7 +248,8 @@ static class LatencyChecks
     {
         bool expectedBaseline=args.Contains("--base");
         Check(Baseline==expectedBaseline,"wrong source mode");
-        Console.WriteLine(Baseline?"BASELINE WPF alpha.3 snapshot":"CANDIDATE alpha.4 snapshot");
+        bool historical=args.Contains("--historical");
+        Console.WriteLine(Baseline?"BASELINE WPF alpha.3 snapshot":"CANDIDATE WPF snapshot");
         // Quiet timing is useful as a sanity bound, not a millisecond claim for live play.
         await QueueSuite(false);
         await QueueSuite(true);
@@ -257,7 +258,12 @@ static class LatencyChecks
         int gsiBuffer=int.Parse(args[2]);
         CadenceModel("osu! fixed poll phase",osuInterval);
         SourceCadence(osuInterval);
-        if(!Baseline){OsuPairs();await QueueSafety();ConfigFixture();}
+        if(!Baseline){
+            OsuPairs();
+            await QueueSafety(historical);
+            if(!historical)await CsNextMatchChecks.Run();
+            ConfigFixture();
+        }
         CadenceModel("CS2 config throttle + buffer",gsiThrottle,gsiBuffer);
         Console.WriteLine("PASS 96 measured events, exact one positive per sample; no real client or socket");
     }

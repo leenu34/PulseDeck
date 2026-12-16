@@ -53,6 +53,25 @@ internal sealed class CsTracker
     private static long Number(JsonNode? n) => n is not JsonValue v ? -1 :
         v.TryGetValue<long>(out var l) ? l : v.TryGetValue<int>(out var i) ? i : -1;
 
+    internal static bool TryReadProviderTimestamp(JsonObject frame,out long stamp)
+    {
+        stamp=0;
+        if(frame["provider"] is not JsonObject provider || Number(provider["appid"])!=730)return false;
+        stamp=Number(provider["timestamp"]);
+        return stamp>0;
+    }
+
+    // Only affirmative normal boundaries get the indefinite lobby wait. A silent live GSI gap does not.
+    internal static bool IsKnownLobby(JsonObject frame)
+    {
+        var map=frame["map"] as JsonObject;
+        var round=frame["round"] as JsonObject;
+        return Text(frame["player"]?["activity"])=="menu" ||
+            (frame["map"]==null && frame["round"]==null) ||
+            Text(map?["phase"]) is "warmup" or "intermission" or "gameover" ||
+            Text(round?["phase"]) is "freezetime" or "over";
+    }
+
     private CsSample Same() => new(context != null, hp, CsEvent.None, 0,
         context == null ? "Ожидание раунда" : dead ? "Ожидание возрождения" : "Идёт раунд");
 
