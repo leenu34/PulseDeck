@@ -229,7 +229,7 @@ jobs:
                   var localStop = Part<Button>(pane, "StopBtn");
                   var buttons = Visuals(live).OfType<Button>().Where(Shown)
                       .Where(x => (x.Name is "Panic" or "StopBtn") || x.Content is string s &&
-                                   (s.Contains("╨б╤В╨╛╨┐", StringComparison.OrdinalIgnoreCase) || s.Contains("Esc", StringComparison.OrdinalIgnoreCase)))
+                                   (s.Contains("Стоп", StringComparison.OrdinalIgnoreCase) || s.Contains("Esc", StringComparison.OrdinalIgnoreCase)))
                       .ToArray();
                   Check(buttons.Length == 1 && ReferenceEquals(buttons[0], stop)
                         && !Shown(localStop) && stop.Content is string label && label.Contains("Esc"),
@@ -251,7 +251,7 @@ jobs:
                       Check(!Part<Expander>(pane, "AdvancedGsi").IsExpanded, "Advanced GSI must start collapsed.");
                   await Esc(shell, Part<Button>(shell, "GoHome"));
                   var result = Part<TextBlock>(shell, "ProfileNote").Text;
-                  Check(result.Contains("╨╛╤Б╤В╨░╨╜╨╛╨▓", StringComparison.OrdinalIgnoreCase) &&
+                  Check(result.Contains("останов", StringComparison.OrdinalIgnoreCase) &&
                         ReferenceEquals(Part<ContentControl>(shell, "ProfileView").Content, pane) && !Shown(Part<Button>(pane, "StartBtn")),
                       "Esc did not stop the preview in place, or enabled Start.");
               });
