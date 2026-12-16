@@ -36,7 +36,39 @@ public partial class OsuPane
         GuidedProfileFlow.Show(GuideConfirmDevice,live);
         GuideConfirmDevice.IsEnabled=edit&&live;
         GuidedProfileFlow.Show(GuideStartLinks,edit);
+        bool showVibrationStart=CanStartWithVibration();
+        StartWithVibrationBtn.IsEnabled=showVibrationStart;
+        GuidedProfileFlow.Show(StartWithVibrationBtn,showVibrationStart);
+    }
 
+    bool CanStartWithVibration() =>
+        !preview && activated && available && !closing && !running && !stopping && !scanning &&
+        !diagnosticsOnly && !retiredUnverified && !outputUnconfirmed && pulse.IsCompleted &&
+        Dry.IsChecked==true && StartBtn.IsEnabled && Good.IsEnabled &&
+        PlaybackSource.SelectedIndex is >=0 and <=3 &&
+        GuideLaunchArea.IsEnabled && GuideLaunchArea.Visibility==Visibility.Visible &&
+        GuideStartPanel.Visibility==Visibility.Visible && GuideDeviceIsLive();
+
+    void GuideStartWithVibration(object sender,RoutedEventArgs e)
+    {
+        if(!ReferenceEquals(sender,StartWithVibrationBtn)||e.RoutedEvent!=Button.ClickEvent||
+            !ReferenceEquals(e.OriginalSource,StartWithVibrationBtn)||!StartWithVibrationBtn.IsEnabled||
+            !CanStartWithVibration())return;
+        // The caption explicitly says hits. Use the existing radio selection;
+        // StartRun keeps the source, device, focus and intensity checks.
+        try
+        {
+            Good.IsChecked=true;
+            StartRun(sender,e);
+        }
+        finally
+        {
+            if(!running)
+            {
+                Dry.IsChecked=true;
+                LockControls();
+            }
+        }
     }
 
     void GuideOpenDevicePicker(object sender,RoutedEventArgs e)

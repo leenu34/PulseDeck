@@ -44,6 +44,34 @@ public partial class CsPane
         GuideGameNotice.Text=guidedGsiSetupNotice??"";
         GuidedProfileFlow.Show(GuideGameNotice,guidedGsiSetupNotice!=null&&p.Stage!=GuidedStage.Game);
         GuidedProfileFlow.Show(GuideActionMode,p.Stage==GuidedStage.Start);
+        bool showVibrationStart=CanStartWithVibration();
+        StartWithVibrationBtn.IsEnabled=showVibrationStart;
+        GuidedProfileFlow.Show(StartWithVibrationBtn,showVibrationStart);
+    }
+
+    bool CanStartWithVibration() =>
+        !selfCheck && activated && !closing && !running && !stopping && !scanning && !setupBusy &&
+        !outputUnconfirmed && !disconnectFailed && pulse.IsCompleted && gsi!=null &&
+        Dry.IsChecked==true && StartBtn.IsEnabled &&
+        GuideLaunchArea.IsEnabled && GuideLaunchArea.Visibility==Visibility.Visible &&
+        GuideStartPanel.Visibility==Visibility.Visible && GuideDeviceIsLive();
+
+    void GuideStartWithVibration(object sender,RoutedEventArgs e)
+    {
+        if(!ReferenceEquals(sender,StartWithVibrationBtn)||e.RoutedEvent!=Button.ClickEvent||
+            !ReferenceEquals(e.OriginalSource,StartWithVibrationBtn)||!StartWithVibrationBtn.IsEnabled||
+            !CanStartWithVibration())return;
+        // Only this explicit button chooses live instead of dry. StartRun retains
+        // all existing authorization and output gates, including the exact SDK device.
+        try
+        {
+            Dry.IsChecked=false;
+            StartRun(sender,e);
+        }
+        finally
+        {
+            if(!running)Dry.IsChecked=true;
+        }
     }
 
     void GuideOpenDevicePicker(object sender,RoutedEventArgs e)

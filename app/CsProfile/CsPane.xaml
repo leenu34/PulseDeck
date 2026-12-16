@@ -217,13 +217,16 @@
             Padding="10,7" Margin="3,7,3,0">
       <StackPanel>
         <DockPanel x:Name="GuideActionMode" Margin="-2,-3,0,6" Visibility="Collapsed">
-          <CheckBox x:Name="Dry" Width="177" IsChecked="True" ToolTip="Сними галочку и нажми «Включить вибрацию», только когда будешь готов.">Без вибрации</CheckBox>
+          <CheckBox x:Name="Dry" Width="177" IsChecked="True" ToolTip="Проверка безопасно запустится без вибрации. Для явного запуска с устройством используй отдельную кнопку.">Без вибрации</CheckBox>
           <TextBlock x:Name="OutputState" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource hint}" Text="Не запущено"/>
         </DockPanel>
         <DockPanel x:Name="GuideLaunchArea" Visibility="Collapsed">
           <!-- Legacy preview namescope only. The shell owns the only visible stop. -->
           <Button x:Name="StopBtn" Visibility="Collapsed" Focusable="False" IsTabStop="False"
                   IsHitTestVisible="False" IsEnabled="False"/>
+          <Button x:Name="StartWithVibrationBtn" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="14,0"
+                  Height="42" Content="Начать с вибрацией" Click="GuideStartWithVibration"
+                  IsDefault="False" IsEnabled="False" Visibility="Collapsed"/>
           <Button Height="42" x:Name="StartBtn" FontSize="15" Background="#FFBA56" Foreground="#221908"
                   Content="Начать проверку" Click="StartRun"/>
         </DockPanel>
