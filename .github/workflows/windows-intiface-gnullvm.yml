@@ -1,14 +1,14 @@
-name: Review alternative Intiface Windows target
+name: QA build of alternate Windows Intiface Engine
 on:
   push:
-    branches: [check/intiface-gnullvm]
+    branches: [check/intiface-gnullvm-engine]
 permissions:
   contents: read
 jobs:
   target:
     if: github.repository == 'leenu34/PulseDeck'
     runs-on: windows-2022
-    timeout-minutes: 18
+    timeout-minutes: 40
     env:
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
@@ -23,7 +23,7 @@ jobs:
           ref: 6d879ff831bcf175249c094ff7ada76b1dee7bc2
           path: engine-ci-work/upstream
           persist-credentials: false
-      - name: Verify pinned target and dependency graph
+      - name: Build and test the pinned Engine without devices
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -67,5 +67,43 @@ jobs:
             if ($LASTEXITCODE) { throw 'Pinned LLVM linker failed' }
             $marker = & $exe
             if ($LASTEXITCODE -or $marker -cne 'gnullvm-ok') { throw 'Hosted executable smoke failed' }
-            [pscustomobject]@{ qaOnly=$true; target=$target; lockedDependencies=@($graph | Sort-Object -Unique).Count; hasAwsLc=($deps -match '(?im)^aws-lc-sys '); engineBuilt=$false } | ConvertTo-Json -Compress
+            $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm-target'
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER = $linker
+            $env:CC_x86_64_pc_windows_gnullvm = $linker
+            $env:CXX_x86_64_pc_windows_gnullvm = Join-Path $sdkBin 'x86_64-w64-mingw32-clang++.exe'
+            $env:AR_x86_64_pc_windows_gnullvm = Join-Path $sdkBin 'llvm-ar.exe'
+            $env:RANLIB_x86_64_pc_windows_gnullvm = Join-Path $sdkBin 'llvm-ranlib.exe'
+            $env:VERGEN_IDEMPOTENT = '1'
+            $map = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm.map'
+            cargo "+$toolchain" rustc --locked --release --target $target -p intiface-engine --bin intiface-engine -- -C 'link-self-contained=no' -C "link-arg=-Wl,-Map,$map"
+            if ($LASTEXITCODE -or !(Test-Path -LiteralPath $map -PathType Leaf)) { throw 'Target Engine build or map failed' }
+            $engine = Join-Path $env:CARGO_TARGET_DIR "$target/release/intiface-engine.exe"
+            if (!(Test-Path -LiteralPath $engine -PathType Leaf)) { throw 'Target Engine binary missing' }
+            $importsRaw = @(& (Join-Path $sdkBin 'llvm-readobj.exe') --coff-imports --file-headers $engine)
+            if ($LASTEXITCODE -or ($importsRaw -join "`n") -notmatch 'IMAGE_FILE_MACHINE_AMD64') { throw 'Engine architecture/import inspection failed' }
+            $imports = @($importsRaw | ForEach-Object { if ($_ -match '(?i)^\s*Name:\s*([a-z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } } | Sort-Object -Unique)
+            if ($imports.Count -lt 3) { throw 'Unexpected import inventory' }
+            foreach ($dll in $imports) {
+              if ($dll -match '(?i)^(vcruntime|msvcp|libunwind|libc\+\+|libwinpthread|libgcc|libssl|libcrypto|sdl)' -or ($dll -notmatch '^(api-ms-win-|ext-ms-win-)' -and !(Test-Path -LiteralPath (Join-Path ([Environment]::SystemDirectory) $dll) -PathType Leaf))) { throw "Non-system dependency: $dll" }
+            }
+            $engineHash = (Get-FileHash -LiteralPath $engine).Hash
+            $pathBeforeSmoke = $env:PATH
+            try {
+              $env:PATH = [Environment]::SystemDirectory
+              & (Join-Path $env:GITHUB_WORKSPACE 'qa/Test-BundledIntiface.ps1') -EnginePath $engine -ExpectedEngineSha256 $engineHash
+            } finally { $env:PATH = $pathBeforeSmoke }
+            $mapHash = (Get-FileHash -LiteralPath $map).Hash
+            $out = New-Item -Path (Join-Path $env:RUNNER_TEMP 'gnullvm-proof') -ItemType Directory
+            [pscustomobject]@{
+              qaOnly=$true; target=$target; lockedDependencies=@($graph | Sort-Object -Unique).Count
+              hasAwsLc=($deps -match '(?im)^aws-lc-sys '); engineBuilt=$true
+              engineSha256=$engineHash; engineBytes=(Get-Item -LiteralPath $engine).Length
+              mapSha256=$mapHash; imports=$imports; zeroRadioSmoke=$true; redistributionApproved=$false
+            } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out.FullName 'engine-smoke.json') -Encoding utf8
           } finally { Pop-Location }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gnullvm-intiface-engine-smoke
+          path: ${{ runner.temp }}/gnullvm-proof/engine-smoke.json
+          if-no-files-found: error
+          retention-days: 7
