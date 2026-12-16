@@ -192,7 +192,7 @@
           FontSize="16" Click="RunProfile" Padding="0">
         <StackPanel Orientation="Horizontal">
          <Path Fill="#0B231D" Data="M0,0 L13,7.5 0,15 Z" VerticalAlignment="Center" Margin="0,1,12,0"/>
-         <TextBlock x:Name="StartTitle" Text="Открыть профиль"/>
+         <TextBlock x:Name="StartTitle" Text="Начать"/>
         </StackPanel>
        </Button>
       </Grid>
@@ -249,7 +249,7 @@
         Text="Обновление можно будет запускать только вручную после выхода из игры и завершения активного профиля."/>
       <Grid Margin="0,25,0,0">
        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="136"/></Grid.ColumnDefinitions>
-       <Button x:Name="UpdateAction" Height="42" IsEnabled="False" Click="ApplyUpdateClicked" Background="#86F4CC" Foreground="#10241C"
+       <Button x:Name="UpdateAction" Height="42" IsEnabled="False" Visibility="Collapsed" Click="ApplyUpdateClicked" Background="#86F4CC" Foreground="#10241C"
          AutomationProperties.HelpText="Обновление отключено, потому что доверенный источник и установка с откатом не настроены."
          Content="Скачать и перезапустить"/>
        <Button x:Name="DismissUpdates" Grid.Column="2" Height="42" Click="CloseUpdates" Content="К профилям"/>
@@ -324,6 +324,8 @@
        <Button x:Name="SelectDeviceButton" Grid.Column="2" Height="42" IsEnabled="False" Click="SelectDeviceClicked" Content="Выбрать"/>
        <Button x:Name="DismissDevices" Grid.Column="4" Height="42" Click="CloseDevices" Content="К профилям"/>
       </Grid>
+      <Button x:Name="OpenProfileWithoutDevice" Content="Открыть профиль без устройства" Visibility="Collapsed"
+              HorizontalAlignment="Left" Margin="0,10,0,0" Click="ContinueWithoutDevice"/>
      </StackPanel>
     </Border>
    </Grid>

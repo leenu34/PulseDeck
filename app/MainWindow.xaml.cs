@@ -183,8 +183,25 @@ public partial class MainWindow : Window
     static bool LegacyIsOpen() => Find("LazerLinkUI",0).Open ||
         Find("LazerLink-CS2",0).Open || Find("LazerLink",0).Open;
 
-    static bool CanReadTosu() => File.Exists(FsPath.Combine(AppContext.BaseDirectory,"games","osu","tosu","tosu.exe")) &&
-        File.Exists(FsPath.Combine(AppContext.BaseDirectory,"games","osu","tosu","tosu.env"));
+    enum TosuFiles { Ready, MissingPackage, IncompleteExtraction }
+    enum DashboardAction { None, ShowTosuHelp, ChooseDevice, OpenProfile }
+    DashboardAction dashboardAction;
+    string tosuHelp = "";
+
+    // An existence check for dashboard guidance only. The profile still verifies the bundled files.
+    static TosuFiles ReadTosuFiles()
+    {
+        var root=FsPath.Combine(AppContext.BaseDirectory,"games","osu","tosu");
+        if(!Directory.Exists(root))return TosuFiles.IncompleteExtraction;
+        if(!File.Exists(FsPath.Combine(root,"tosu.exe")))return TosuFiles.MissingPackage;
+        return File.Exists(FsPath.Combine(root,"tosu.env"))?TosuFiles.Ready:TosuFiles.IncompleteExtraction;
+    }
+
+    bool CanChooseGlobalDevice()
+    {
+        try { return devicePanel?.SupportsSelection==true && string.IsNullOrWhiteSpace(devicePanel.SelectedDeviceName); }
+        catch {return false;}
+    }
 
     void Refresh()
     {
@@ -209,30 +226,43 @@ public partial class MainWindow : Window
             }
             catch {processCheckFailed=true;legacy=true;}
         }
-        bool osuAvailable=CanReadTosu();
+        var tosu=ReadTosuFiles();
+        var osuAvailable=tosu==TosuFiles.Ready;
+        tosuHelp=tosu==TosuFiles.MissingPackage?
+            "tosu не найден в комплекте. Скачай полный архив PulseDeck.":
+            "Папка tosu не распакована полностью. Распакуй ZIP целиком.";
         foreach(var (id,card) in cards)
         {
             var gameRunning=id=="osu"?osuOn:id=="cs2"&&csOn;
             bool available=id!="osu"||osuAvailable;
-            card.Status.Text=!available?"Нет tosu в архиве":gameRunning?"Игра запущена":"Встроенный профиль";
+            card.Status.Text=!available?(tosu==TosuFiles.MissingPackage?"В комплекте нет tosu":"Нужно распаковать ZIP"):gameRunning?"Игра запущена":"Встроенный профиль";
             card.Dot.Fill=!available?Amber:Green;
         }
         bool osu=selected?.GameId=="osu", cs=selected?.GameId=="cs2", ready=selected!=null&&(!osu||osuAvailable);
         VersionTag.Text="ALPHA 09";
         ModuleTitle.Text=selected?.Title??"Нет профиля";
-        ModuleInfo.Text=osu?(osuAvailable?"tosu запускается в фоне":"Распакуй папку games/osu/tosu"):cs?"Урон и три ритма для смерти":"Встроенный игровой профиль";
+        ModuleInfo.Text=osu?(osuAvailable?"tosu запускается в фоне":tosuHelp):cs?"Урон и три ритма для смерти":"Встроенный игровой профиль";
         ModuleInfo.Foreground=ready?Gray:Amber;
         GameTitle.Text=cs?"Связь с CS2":"Окно игры";
         GameInfo.Text=cs?"Настройка GSI внутри профиля":osuOn?"osu! открыта · используй lazer":"Открой игру обычным способом";
         ShowEngineStatus(central);
+        dashboardAction=busy||legacy||processCheckFailed||blockedUntilRestart||selected==null?DashboardAction.None:
+            !ready?DashboardAction.ShowTosuHelp:CanChooseGlobalDevice()?DashboardAction.ChooseDevice:DashboardAction.OpenProfile;
         ActionNote.Text=blockedUntilRestart?"Профили заблокированы до перезапуска PulseDeck. Проверь, что устройство остановилось.":
             processCheckFailed?"Не удалось проверить открытые приложения. Повтори запуск.":
             legacy?"Закрой отдельный LazerLink перед запуском встроенного профиля.":
-            !ready?"Распакуй весь PulseDeck заново в пустую папку. Не перемещай EXE отдельно.":
-            "Всё управление находится внутри PulseDeck. Начни с проверки без вибрации.";
-        Start.IsEnabled=!busy&&!legacy&&ready&&!processCheckFailed&&!blockedUntilRestart;
+            selected==null?"Выбери игру.":
+            !ready?tosuHelp:
+            dashboardAction==DashboardAction.ChooseDevice?"Устройство можно выбрать заранее. Реакция пока выключена.":
+            "Открой профиль. Реакция включается отдельно внутри профиля.";
+        Start.IsEnabled=dashboardAction!=DashboardAction.None;
         StartTitle.Text=busy?"Открываю профиль…":blockedUntilRestart?"Нужен перезапуск":legacy?"Закрой отдельный LazerLink":
-            ready?(osu?"Открыть профиль osu!":cs?"Открыть профиль CS2":"Открыть профиль"):"Профиль недоступен";
+            dashboardAction switch
+            {
+                DashboardAction.ShowTosuHelp=>"Распаковать tosu",
+                DashboardAction.ChooseDevice=>"Выбрать устройство",
+                _=>"Начать"
+            };
         Notice.Text=notice!=null&&Environment.TickCount64<noticeUntil?notice:
             "Сила при открытии до 20%. Предел 50%; до 100% только вручную на этот сеанс. «Стоп» виден в каждом профиле.";
         AutoLabel.Text=AutoPick.IsChecked==true?"Автовыбор по окну игры":"Ручной выбор";
@@ -301,6 +331,7 @@ public partial class MainWindow : Window
             if(!updateExitQueued)updateCancellation?.Cancel();
             return;
         }
+        if(show)UpdateAction.Visibility=updateTransport?.ProductionReady==true?Visibility.Visible:Visibility.Collapsed;
         if(show&&!updateReleaseAttempted&&updateTransport?.ProductionReady==true)
         {
             UpdateBadge.Text="РУЧНОЙ ЗАПУСК";
@@ -464,12 +495,33 @@ public partial class MainWindow : Window
         if(!preview)GoHome.Focus();
     }
 
-    async void RunProfile(object sender,RoutedEventArgs e)
+    async void RunProfile(object sender,RoutedEventArgs e)=>await OpenSelectedProfileAsync();
+
+    async void ContinueWithoutDevice(object sender,RoutedEventArgs e)
+    {
+        if(OpenProfileWithoutDevice.Visibility!=Visibility.Visible||deviceScanBusy)return;
+        ShowDevices(false);
+        await OpenSelectedProfileAsync(withoutDevice:true);
+    }
+
+    async Task OpenSelectedProfileAsync(bool withoutDevice=false)
     {
         if(preview||busy||closed||selected==null||updateRunning||deviceScanBusy||UpdateOverlay.Visibility==Visibility.Visible||DevicesOverlay.Visibility==Visibility.Visible)return;
         var id=selected.GameId;
         Refresh();
         if(!Start.IsEnabled)return;
+        if(dashboardAction==DashboardAction.ShowTosuHelp)
+        {
+            Notify(tosuHelp);
+            return;
+        }
+        if(dashboardAction==DashboardAction.ChooseDevice&&!withoutDevice)
+        {
+            ShowDevices(true);
+            if(DevicesOverlay.Visibility==Visibility.Visible) OpenProfileWithoutDevice.Visibility=Visibility.Visible;
+            return;
+        }
+        if(dashboardAction!=DashboardAction.OpenProfile&&dashboardAction!=DashboardAction.ChooseDevice)return;
         busy=true;
         Home.IsEnabled=false;
         Refresh();

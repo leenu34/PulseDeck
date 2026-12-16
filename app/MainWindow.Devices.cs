@@ -37,6 +37,7 @@ public partial class MainWindow
             return;
         }
         DevicesOverlay.Visibility=Visibility.Collapsed;
+        OpenProfileWithoutDevice.Visibility=Visibility.Collapsed;
         Home.IsEnabled=true;
         if(!preview)DeviceButton.Focus();
     }
@@ -58,6 +59,7 @@ public partial class MainWindow
         bool current=item!=null&&deviceRows.Any(x=>ReferenceEquals(x,item));
         ScanDevicesButton.IsEnabled=!deviceScanBusy&&!busy&&!closed&&devicePanel?.ScanEnabled==true;
         ScanDevicesButton.Content=deviceScanBusy?"Сканирую…":"Сканировать";
+        OpenProfileWithoutDevice.IsEnabled=!deviceScanBusy&&!busy&&!closed;
         SelectDeviceButton.IsEnabled=!deviceScanBusy&&!busy&&!closed&&devicePanel?.SupportsSelection==true&&
             current&&item!.CanVibrate;
         DismissDevices.Content=deviceScanBusy?"Отменить":"К профилям";
