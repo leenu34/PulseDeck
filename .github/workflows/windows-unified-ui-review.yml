@@ -1,0 +1,404 @@
+name: Unified UI review (hosted fixture only)
+
+on:
+  push:
+    branches:
+      - 'check/ui-refresh-hosted'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unified-ui:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Confirm exact review commit and create isolated scratch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              ![IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP)) {
+            throw 'These checks run only on a GitHub-hosted Windows runner.'
+          }
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:GITHUB_SHA) { throw 'Wrong checkout for the UI review.' }
+          $root = Join-Path $env:RUNNER_TEMP ('pulsedeck-ui-review-' + [Guid]::NewGuid().ToString('N'))
+          foreach ($dir in @('temp','shots','bundle','app','local','roam')) {
+            [void][IO.Directory]::CreateDirectory((Join-Path $root $dir))
+          }
+          "PULSEDECK_UI_REVIEW_ROOT=$root" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PULSEDECK_QA_SCRATCH=$(Join-Path $root 'temp')" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PULSEDECK_UI_SHOTS=$(Join-Path $root 'shots')" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
+          [IO.File]::WriteAllText((Join-Path $root 'shots/commit.txt'),$commit + [Environment]::NewLine)
+          "Review commit $commit"
+
+      - name: Render runtime entry point for all eight shipped check views
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:PULSEDECK_UI_REVIEW_ROOT
+          $out = $env:PULSEDECK_UI_SHOTS
+          $appDir = Join-Path $root 'app'
+          $exe = Join-Path $appDir 'PulseDeck.exe'
+          $nuget = 'https://api.nuget.org/v3/index.json'
+          dotnet restore app/PulseDeck.csproj --source $nuget
+          if ($LASTEXITCODE -ne 0) { throw 'Restore failed.' }
+          dotnet build app/PulseDeck.csproj -c Release --no-restore -o $appDir -p:ContinuousIntegrationBuild=true -p:PulseDeckOtaWpfFixture=false -p:PulseDeckEnableEngineProbe=false -p:PulseDeckReleaseOtaEnabled=false
+          if ($LASTEXITCODE -ne 0) { throw 'Preview build failed.' }
+          $views = [ordered]@{
+              '01-osu-home' = 'osu'; '02-cs2-home' = 'cs2'; '03-osu-pane' = 'osu-pane';
+              '04-cs2-pane' = 'cs2-pane'; '05-switch' = 'switch'; '06-devices' = 'devices';
+              '07-updates' = 'updates'; '08-help' = 'help'
+          }
+          $reports = foreach ($label in $views.Keys) {
+            $png = Join-Path $out "PulseDeck-$label.png"
+            $info = [Diagnostics.ProcessStartInfo]::new($exe)
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+            $info.WorkingDirectory = $appDir
+            $info.Environment['DOTNET_BUNDLE_EXTRACT_BASE_DIR'] = Join-Path $root 'bundle'
+            $info.Environment['LOCALAPPDATA'] = Join-Path $root 'local'
+            $info.Environment['APPDATA'] = Join-Path $root 'roam'
+            $info.Environment['TEMP'] = $info.Environment['TMP'] = $env:PULSEDECK_QA_SCRATCH
+            foreach ($value in @('--check',$png,$views[$label])) { $info.ArgumentList.Add($value) }
+            $child = [Diagnostics.Process]::Start($info)
+            if (!$child) { throw "Preview did not start: $label" }
+            try {
+              if (!$child.WaitForExit(25000)) { $child.Kill(); throw "Preview timed out: $label" }
+              if ($child.ExitCode -ne 0 -or !(Test-Path -LiteralPath $png -PathType Leaf)) {
+                throw "Preview failed: $label ($($child.ExitCode))"
+              }
+            } finally { $child.Dispose() }
+            $bytes = [IO.File]::ReadAllBytes($png)
+            if ($bytes.Length -lt 10000 -or [Convert]::ToHexString($bytes[0..7]) -cne '89504E470D0A1A0A' -or
+                [Convert]::ToHexString($bytes[16..23]) -cne '0000043800000298') {
+              throw "Unexpected PNG or dimensions: $label"
+            }
+            [pscustomobject]@{View=$views[$label];Width=1080;Height=664;Hash=(Get-FileHash -LiteralPath $png).Hash}
+          }
+          if (@(Get-ChildItem -LiteralPath (Join-Path $root 'local'),(Join-Path $root 'roam') -File -Force -Recurse).Count) {
+            throw 'Preview wrote fixture app-data files.'
+          }
+          $reports | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'views.json') -Encoding utf8
+          "PASS eight hidden preview entry points, exact 1080 x 664 PNGs, no fixture app-data files"
+
+      - name: Assert the six-flow layout contract on a hidden STA preview
+        if: "always() && !cancelled() && env.PULSEDECK_QA_SCRATCH != ''"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TEMP = $env:TMP = $env:PULSEDECK_QA_SCRATCH
+          $scratch = Join-Path $env:PULSEDECK_UI_REVIEW_ROOT 'sta'
+          [void][IO.Directory]::CreateDirectory($scratch)
+          $source = Join-Path $scratch 'UnifiedUiHostedReview.cs'
+          $targets = Join-Path $scratch 'UnifiedUiHostedReview.targets'
+          $artifacts = Join-Path $scratch 'artifacts'
+          $sourceXml = [Security.SecurityElement]::Escape($source)
+          @"
+          <Project>
+            <PropertyGroup Condition="'%MSBuildProjectName%' == 'PulseDeck'">
+              <StartupObject>UnifiedUiHostedReview</StartupObject>
+              <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+              <OutputType>Exe</OutputType>
+            </PropertyGroup>
+            <ItemGroup Condition="'%MSBuildProjectName%' == 'PulseDeck'">
+              <Compile Include="$sourceXml" />
+            </ItemGroup>
+          </Project>
+          "@.Replace('%MSBuildProjectName%', '$(MSBuildProjectName)') | Set-Content -LiteralPath $targets -Encoding utf8NoBOM
+          @'
+          using System.Diagnostics.Tracing;
+          using System.Reflection;
+          using System.Windows;
+          using System.Windows.Controls;
+          using System.Windows.Controls.Primitives;
+          using System.Windows.Input;
+          using System.Windows.Media;
+          using System.Windows.Threading;
+          using PulseDeck;
+          
+          internal static class UnifiedUiHostedReview
+          {
+              static int failures;
+              static void Check(bool success, string reason)
+              {
+                  if (!success) throw new InvalidOperationException(reason);
+              }
+              static T Part<T>(FrameworkElement view, string name) where T : FrameworkElement
+                  => view.FindName(name) as T ?? throw new InvalidOperationException($"Missing {typeof(T).Name}: {name}");
+              static bool Shown(DependencyObject? node)
+              {
+                  for (; node != null && node is not Window; node = (node is Visual ? VisualTreeHelper.GetParent(node) : null)
+                                              ?? LogicalTreeHelper.GetParent(node))
+                      if (node is UIElement element && element.Visibility != Visibility.Visible) return false;
+                  return true;
+              }
+              static IEnumerable<DependencyObject> Visuals(DependencyObject parent)
+              {
+                  yield return parent;
+                  for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); ++i)
+                      foreach (var child in Visuals(VisualTreeHelper.GetChild(parent, i))) yield return child;
+              }
+              static void Layout(MainWindow shell)
+              {
+                  var root = (FrameworkElement)shell.Content;
+                  Size size = new(1080, 664);
+                  root.Measure(size);
+                  root.Arrange(new Rect(size));
+                  root.UpdateLayout();
+                  Check(Application.Current.Windows.Count == 1 && !shell.IsVisible &&
+                        PresentationSource.FromVisual(root) == null, "Preview unexpectedly opened a window or a presentation source.");
+              }
+              static async Task Case(string group, Func<Task> run)
+              {
+                  try { await run(); Console.WriteLine($"PASS {group}"); }
+                  catch (Exception e) { failures++; Console.Error.WriteLine($"FAIL {group}: {e.Message}"); }
+              }
+              static async Task WithPreview(string choice, Func<MainWindow, Task> test)
+              {
+                  var shell = new MainWindow(true, choice);
+                  try { await shell.PreparePreviewAsync(choice); Layout(shell); await test(shell); }
+                  finally
+                  {
+                      Check(await shell.FinishPreviewAsync(), "Preview could not retire safely.");
+                      shell.Close();
+                  }
+              }
+          
+              // Only fabricated WPF event args and an unregistered, HWND-free source.
+              // No InputManager injection, hardware input, Show(), or live pane.
+              sealed class PreviewSource : PresentationSource
+              {
+                  public override Visual RootVisual { get; set; }
+                  internal PreviewSource(Visual root) => RootVisual = root;
+                  public override bool IsDisposed => false;
+                  protected override CompositionTarget GetCompositionTargetCore() => null!;
+              }
+              sealed class Traffic : EventListener
+              {
+                  public int Captured;
+                  protected override void OnEventSourceCreated(EventSource source)
+                  {
+                      if (source.Name is "System.Net.Http" or "System.Net.Sockets" or "System.Net.NameResolution")
+                          EnableEvents(source, EventLevel.Informational);
+                  }
+                  protected override void OnEventWritten(EventWrittenEventArgs e)
+                  {
+                      if (e.EventName is "RequestStart" or "ConnectStart" or "AcceptStart" or "ResolutionStart")
+                          Interlocked.Increment(ref Captured);
+                  }
+              }
+              static async Task Esc(MainWindow shell, FrameworkElement origin)
+              {
+                  var key = new KeyEventArgs(Keyboard.PrimaryDevice, new PreviewSource((Visual)shell.Content), 0, Key.Escape)
+                  { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                  int observed = 0;
+                  KeyEventHandler observer = (_, e) => { if (ReferenceEquals(e, key)) observed++; };
+                  shell.AddHandler(Keyboard.PreviewKeyDownEvent, observer, true);
+                  try
+                  {
+                      origin.RaiseEvent(key);
+                      await Dispatcher.Yield(DispatcherPriority.Background);
+                  }
+                  finally { shell.RemoveHandler(Keyboard.PreviewKeyDownEvent, observer); }
+                  Check(key.Handled && observed == 1, "The shell must handle the synthetic routed Esc once.");
+              }
+              static bool HasCyrillic(string text) => text.Any(ch => ch is >= '\u0400' and <= '\u04ff');
+              static Task LayoutChecks(string id) => WithPreview(id + "-pane", async shell =>
+              {
+                  var pane = (UserControl)Part<ContentControl>(shell, "ProfileView").Content;
+                  var live = Part<FrameworkElement>(shell, "LiveShell");
+                  var stop = Part<Button>(shell, "Panic");
+                  var localStop = Part<Button>(pane, "StopBtn");
+                  var buttons = Visuals(live).OfType<Button>().Where(Shown)
+                      .Where(x => (x.Name is "Panic" or "StopBtn") || x.Content is string s &&
+                                   (s.Contains("Стоп", StringComparison.OrdinalIgnoreCase) || s.Contains("Esc", StringComparison.OrdinalIgnoreCase)))
+                      .ToArray();
+                  Check(buttons.Length == 1 && ReferenceEquals(buttons[0], stop)
+                        && !Shown(localStop) && stop.Content is string label && label.Contains("Esc"),
+                      "Expected one visible shell Stop labelled Esc and no visible duplicate pane Stop.");
+                  Check(Visuals(live).OfType<TextBlock>().Count(x => Shown(x) && x.Text.Trim() == "PulseDeck") == 1 &&
+                        !Visuals(pane).OfType<TextBlock>().Any(x => Shown(x) && x.Text.Trim() == "PulseDeck"),
+                      "Expected the shell brand only, not a second pane heading.");
+                  var scroll = Part<ScrollViewer>(shell, "ProfileScroll");
+                  Check(scroll.ViewportHeight > 0 && scroll.ScrollableHeight <= 1 &&
+                        !Visuals(pane).OfType<ScrollViewer>().Any(x => Shown(x) && x.TemplatedParent == null),
+                      $"Default pane uses nested scroll or exceeds the shell viewport: {scroll.ScrollableHeight:F1} DIPs.");
+                  Check(Part<FrameworkElement>(pane, "GuideGamePanel").Visibility == Visibility.Visible &&
+                        Part<FrameworkElement>(pane, "GuideDevicePanel").Visibility == Visibility.Collapsed &&
+                        Part<FrameworkElement>(pane, "GuideStartPanel").Visibility == Visibility.Collapsed &&
+                        !Shown(Part<Button>(pane, "StartBtn")) && !Part<Button>(pane, "StartBtn").IsEnabled &&
+                        Part<ToggleButton>(pane, "Dry").IsChecked == true,
+                      "Inert preview must expose only step 1 with no live start (dry default).");
+                  if (id == "cs2")
+                      Check(!Part<Expander>(pane, "AdvancedGsi").IsExpanded, "Advanced GSI must start collapsed.");
+                  await Esc(shell, Part<Button>(shell, "GoHome"));
+                  var result = Part<TextBlock>(shell, "ProfileNote").Text;
+                  Check(result.Contains("останов", StringComparison.OrdinalIgnoreCase) &&
+                        ReferenceEquals(Part<ContentControl>(shell, "ProfileView").Content, pane) && !Shown(Part<Button>(pane, "StartBtn")),
+                      "Esc did not stop the preview in place, or enabled Start.");
+              });
+              static Task GuideChecks()
+              {
+                  var flow = new GuidedProfileFlow();
+                  var stages = new [] { new Border(),new Border(),new Border() };
+                  var marks = new [] { new TextBlock(),new TextBlock(),new TextBlock() };
+                  var launch = new Border();
+                  void Paint(bool ready, bool selected, bool dry, GuidedStage expected, bool drySkip = false)
+                  {
+                      var progress = flow.Read(ready, selected, dry, false, false);
+                      flow.Paint(progress,marks[0],marks[1],marks[2],stages[0],stages[1],stages[2],launch);
+                      Check(progress.Stage == expected && progress.DrySkip == drySkip &&
+                            stages.Count(x => x.Visibility == Visibility.Visible) == 1 &&
+                            stages[(int)expected].Visibility == Visibility.Visible &&
+                            (launch.Visibility == Visibility.Visible) == (expected == GuidedStage.Start),
+                          $"Incorrect next step: {expected}.");
+                  }
+                  Paint(false,false,true,GuidedStage.Game);
+                  Paint(true,false,true,GuidedStage.Device);
+                  flow.AcceptDry();
+                  Paint(true,false,true,GuidedStage.Start,true);
+                  Paint(true,false,false,GuidedStage.Device);
+                  Paint(true,true,false,GuidedStage.Start);
+                  flow.RevisitGame();
+                  Paint(true,true,false,GuidedStage.Game);
+                  return Task.CompletedTask;
+              }
+              static Task OtaAndVersion() => WithPreview("updates", async shell =>
+              {
+                  var action = Part<Button>(shell, "UpdateAction");
+                  var status = Part<TextBlock>(shell, "UpdateVersion").Text;
+                  var version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
+                      .InformationalVersion.Split('+')[0];
+                  Check(!action.IsEnabled && action.Visibility == Visibility.Collapsed, "Unconfigured update CTA visible or executable.");
+                  Check(version.Length > 0 && status.Contains(version, StringComparison.Ordinal) &&
+                        Part<TextBlock>(shell, "VersionTag").Text.Contains(version, StringComparison.Ordinal),
+                      $"Version labels disagree with assembly {version}.");
+                  await Esc(shell, Part<Button>(shell, "DismissUpdates"));
+                  Check(!Shown(Part<FrameworkElement>(shell, "UpdateOverlay")), "Esc did not close the inactive update panel.");
+              });
+              static Task DevicesWhy() => WithPreview("devices", async shell =>
+              {
+                  var scan = Part<Button>(shell, "ScanDevicesButton");
+                  var status = Part<TextBlock>(shell, "DevicePanelStatus");
+                  var tip = scan.ToolTip switch { string s => s, ToolTip item => item.Content?.ToString() ?? "", _ => "" };
+                  Check(!scan.IsEnabled && !Part<Button>(shell, "SelectDeviceButton").IsEnabled &&
+                        Part<ListBox>(shell, "DeviceList").Items.Count == 0 && Shown(status) && HasCyrillic(status.Text) &&
+                        status.Text.Contains("Intiface", StringComparison.OrdinalIgnoreCase) &&
+                        HasCyrillic(tip) && ToolTipService.GetShowOnDisabled(scan),
+                      "Disabled scan must show a readable Russian reason and a discoverable disabled tooltip.");
+                  await Esc(shell, Part<Button>(shell, "DismissDevices"));
+                  Check(!Shown(Part<FrameworkElement>(shell, "DevicesOverlay")), "Esc did not close the inactive device panel.");
+              });
+              [STAThread]
+              static int Main()
+              {
+                  if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+                      Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+                      Environment.GetEnvironmentVariable("RUNNER_OS") != "Windows" || !OperatingSystem.IsWindows()) return 2;
+                  var app = new Application{ ShutdownMode=ShutdownMode.OnExplicitShutdown };
+                  app.Dispatcher.InvokeAsync(async () =>
+                  {
+                      using var traffic = new Traffic();
+                      try
+                      {
+                          await Case("osu! single Stop/Esc, brand, viewport and initial guide", () => LayoutChecks("osu"));
+                          await Case("CS2 single Stop/Esc, brand, viewport and initial guide", () => LayoutChecks("cs2"));
+                          await Case("guide progression: dry skip is explicit and can be revoked", GuideChecks);
+                          await Case("OTA CTA hidden; canonical package version; Esc closes overlay", OtaAndVersion);
+                          await Case("disabled scan reason in Russian; Esc closes overlay", DevicesWhy);
+                          await Case("no socket, HTTP or DNS activity", () =>
+                          { Check(traffic.Captured == 0, "Inert review opened a network route."); return Task.CompletedTask; });
+                      }
+                      finally { app.Shutdown(failures == 0 ? 0 : 1); }
+                  });
+                  return app.Run();
+              }
+          }
+          '@ | Set-Content -LiteralPath $source -Encoding utf8NoBOM
+          dotnet build app/PulseDeck.csproj -c Release --artifacts-path $artifacts --disable-build-servers "-p:CustomAfterMicrosoftCommonTargets=$targets" -p:ContinuousIntegrationBuild=true -p:RestoreSources=https://api.nuget.org/v3/index.json -p:PulseDeckOtaWpfFixture=false -p:PulseDeckEnableEngineProbe=false -p:PulseDeckReleaseOtaEnabled=false
+          if ($LASTEXITCODE -ne 0) { throw 'Targeted off-screen STA fixture build failed.' }
+          $fixtures = @(Get-ChildItem -LiteralPath (Join-Path $artifacts 'bin/PulseDeck') -Recurse -Filter PulseDeck.dll -File | Where-Object { Test-Path -LiteralPath ([IO.Path]::ChangeExtension($_.FullName,'.runtimeconfig.json')) })
+          if ($fixtures.Count -ne 1) { throw 'Expected one isolated STA fixture.' }
+          dotnet $fixtures[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw 'One or more targeted UI gates failed. See group output.' }
+
+      - name: Exercise embedded pane, dry state, safety and fake telemetry contracts
+        if: "always() && !cancelled() && env.PULSEDECK_QA_SCRATCH != ''"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TEMP = $env:TMP = $env:PULSEDECK_QA_SCRATCH
+          # Use a private test copy for the baseline PowerChecks fixture's outdated
+          # three-argument reflection call. No app, engine or tracked QA file is modified.
+          $suiteRoot=Join-Path $env:PULSEDECK_QA_SCRATCH 'embedded'
+          [void][IO.Directory]::CreateDirectory($suiteRoot)
+          Copy-Item -Path 'qa/*.cs','qa/EmbeddedChecks.csproj' -Destination $suiteRoot
+          $shim=Join-Path $suiteRoot 'PowerChecks.cs'
+          $power=[IO.File]::ReadAllText($shim)
+          $needle='Call(pane,"Pulse",sink,damage,CancellationToken.None)'
+          $newCall='Call(pane,"Pulse",sink,damage,CancellationToken.None,Environment.TickCount64,System.Diagnostics.Stopwatch.GetTimestamp(),Type.Missing)'
+          if($power.Split([string[]]@($needle),[StringSplitOptions]::None).Length -ne 2){throw 'Unexpected baseline fixture method shape.'}
+          [IO.File]::WriteAllText($shim,$power.Replace($needle,$newCall))
+          $test=Join-Path $suiteRoot 'EmbeddedChecks.csproj'
+          $csproj=[IO.File]::ReadAllText($test)
+          $root=[Security.SecurityElement]::Escape((Resolve-Path -LiteralPath .).Path)
+          $csproj=$csproj.Replace('../app/',$root+'/app/').Replace('..\app\',$root+'\app\')
+          [IO.File]::WriteAllText($test,$csproj)
+          Write-Host 'NOTE: three-argument PowerChecks reflection invocation aligned ONLY in scratch copy; tracked fixture remains unchanged.'
+          dotnet restore $test --source https://api.nuget.org/v3/index.json
+          if ($LASTEXITCODE -ne 0) { throw 'Embedded fixture copy restore failed.' }
+          dotnet run --project $test -c Release --no-restore
+          if ($LASTEXITCODE -ne 0) { throw 'Embedded fixture failed; inspect whether a named control or screen assumption changed.' }
+
+      - name: Exercise global device scan and release with injected fake only
+        if: "always() && !cancelled() && env.PULSEDECK_QA_SCRATCH != ''"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./qa/Test-GlobalDevices.ps1
+
+      - name: Exercise existing timing, CS2 continuation and osu telemetry regressions
+        if: "always() && !cancelled() && env.PULSEDECK_QA_SCRATCH != ''"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TEMP = $env:TMP = $env:PULSEDECK_QA_SCRATCH
+          $source = 'https://api.nuget.org/v3/index.json'
+          dotnet restore qa/LatencyChecks.csproj --source $source
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic timing restore failed.' }
+          dotnet run --project qa/LatencyChecks.csproj -c Release --no-restore -- 32 40 20
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic timing or state checks failed.' }
+          dotnet restore qa/OsuUtf8Checks/OsuUtf8Checks.csproj --source $source
+          if ($LASTEXITCODE -ne 0) { throw 'UTF-8 fixture restore failed.' }
+          dotnet run --project qa/OsuUtf8Checks/OsuUtf8Checks.csproj -c Release --no-restore
+          if ($LASTEXITCODE -ne 0) { throw 'UTF-8 decoder fixture failed.' }
+
+      - name: Keep only synthetic previews and source revision
+        if: "always() && !cancelled() && env.PULSEDECK_UI_SHOTS != ''"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unified-ui-${{ github.sha }}
+          path: ${{ env.PULSEDECK_UI_SHOTS }}
+          if-no-files-found: warn
+          retention-days: 7
+
+# Review branch only. No package, start/scan of real tosu/Engine/game/device, OTA
+# waiter/feed publication, user desktop, private credentials, or persistent install.
+# External traffic here is only GitHub checkout/artifact and official NuGet restore.
