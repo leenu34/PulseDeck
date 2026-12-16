@@ -1,0 +1,88 @@
+name: Hosted PulseDeck Alpha.9 package candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Reviewed full SHA of the checked-out PulseDeck source.
+        required: true
+        type: string
+      engine_run_id:
+        description: Successful official locked Engine run with license_evidence enabled.
+        required: true
+        type: string
+      engine_sha256:
+        description: Independently approved Engine EXE SHA-256 from that run.
+        required: true
+        type: string
+      license_evidence_sha256:
+        description: Independently reviewed SHA-256 of license-evidence/review.json from that same run.
+        required: true
+        type: string
+      notices_sha256:
+        description: Independently approved SHA-256 of the audited THIRD-PARTY-NOTICES.txt in this commit.
+        required: true
+        type: string
+      enable_release_ota:
+        description: Enable normal release OTA only after independent OTA approval. Never enables test modes.
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: hosted-pulsedeck-alpha9-candidate
+  cancel-in-progress: false
+
+jobs:
+  package-windows:
+    if: github.repository == 'leenu34/PulseDeck'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      APPROVED_COMMIT: ${{ inputs.expected_commit }}
+      ENGINE_RUN_ID: ${{ inputs.engine_run_id }}
+      ENGINE_SHA256: ${{ inputs.engine_sha256 }}
+      LICENSE_EVIDENCE_SHA256: ${{ inputs.license_evidence_sha256 }}
+      NOTICES_SHA256: ${{ inputs.notices_sha256 }}
+      ENABLE_RELEASE_OTA: ${{ inputs.enable_release_ota }}
+    steps:
+      - name: Checkout the selected PulseDeck commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Import the authorized official Engine artifacts
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./tools/Build-HostedReleaseCandidate.ps1 -Phase Import -ExpectedCommit $env:APPROVED_COMMIT -EngineRunId $env:ENGINE_RUN_ID -ApprovedEngineSha256 $env:ENGINE_SHA256 -ApprovedEvidenceSha256 $env:LICENSE_EVIDENCE_SHA256 -ApprovedNoticesSha256 $env:NOTICES_SHA256
+      - name: Checkout pinned Engine source for seal verification only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: buttplugio/buttplug
+          ref: 6d879ff831bcf175249c094ff7ada76b1dee7bc2
+          path: engine-ci-work/upstream
+          persist-credentials: false
+      - name: Install pinned .NET SDK on the runner
+        uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Seal, build, and check the archive without a GitHub token
+        shell: pwsh
+        run: |
+          ./tools/Build-HostedReleaseCandidate.ps1 -Phase Pack -ExpectedCommit $env:APPROVED_COMMIT -EngineRunId $env:ENGINE_RUN_ID -ApprovedEngineSha256 $env:ENGINE_SHA256 -ApprovedEvidenceSha256 $env:LICENSE_EVIDENCE_SHA256 -ApprovedNoticesSha256 $env:NOTICES_SHA256 -EnableReleaseOta:($env:ENABLE_RELEASE_OTA -eq 'true')
+      - name: Retain the checked candidate for approval, not publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pulseDeck-alpha9-review-only-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pulsedeck-release-${{ github.run_id }}-${{ github.run_attempt }}/output/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

@@ -15,7 +15,8 @@
   The initial maintainer build can use the original LazerLink osu! 1.0.2 ZIP.
   The launcher is always built from source, never copied from the ZIP.
   -WithOtaSource deliberately includes reviewed updater source and adds the
-  "updates" offline preview. It does not configure or enable a release feed.
+  "updates" offline preview. The reviewed hosted release needs a separate
+  -EnableReleaseOta switch, alongside a verified embedded seal; default off.
   -WithEmbeddedSource adds the reviewed embedded-engine bridge source; without
   a seal the app remains external-only. A reviewed seal is optional and only
   accepted on Windows GitHub-hosted CI. Neither the hardware probe nor the OTA fixture is enabled.
@@ -28,6 +29,7 @@ param(
     [ValidatePattern('^[a-zA-Z0-9_-]{1,48}$')][string]$Tag = ('pack-' + [Guid]::NewGuid().ToString('N')),
     [switch]$VerifyOnly,
     [switch]$WithOtaSource,
+    [switch]$EnableReleaseOta,
     [switch]$WithEmbeddedSource,
     [string]$EmbeddedSealDirectory = '',
     [string]$EmbeddedSealManifestSha256 = ''
@@ -64,6 +66,9 @@ if ($WithEmbeddedSource -or $EmbeddedSealDirectory -or $EmbeddedSealManifestSha2
         $embeddedSeal = Read-IntifaceSeal $EmbeddedSealDirectory $EmbeddedSealManifestSha256
         $enginePayload = @($embeddedSeal.Files)
     }
+}
+if ($EnableReleaseOta -and ($VerifyOnly -or !$WithOtaSource -or !$WithEmbeddedSource -or !$embeddedSeal)) {
+    throw 'Enabling release OTA requires a normal hosted build with reviewed OTA sources and the verified Engine seal.'
 }
 $lock = @(Import-Csv -Encoding utf8 -LiteralPath "$PSScriptRoot\modules.lock.csv")
 if ($lock.Count -ne 10) { throw 'Review the complete tosu and license lock.' }
@@ -195,6 +200,18 @@ $readme = Get-Content -Raw -Encoding utf8 -LiteralPath "$PSScriptRoot\readme.ru.
 if (!$readme.StartsWith("PulseDeck   $version   |   Windows x64",[StringComparison]::Ordinal)) {
     throw 'The packaged readme is for another version.'
 }
+if ($EnableReleaseOta) {
+    $oldNote = 'Обновление по сети не включено. Не отключай защиту Windows ради запуска.'
+    if ([regex]::Matches($readme,[regex]::Escape($oldNote)).Count -ne 1) {
+        throw 'Review the packaged OTA instructions before enabling release OTA.'
+    }
+    $newNote = @(
+        'Для следующей версии открой «Обновление» → «Скачать и перезапустить».',
+        'Закрой игру и вернись к списку профилей перед обновлением.',
+        'Прошлая папка остаётся для ручного возврата. Не отключай защиту Windows.'
+    ) -join [Environment]::NewLine
+    $readme = $readme.Replace($oldNote,$newNote)
+}
 [IO.File]::WriteAllText("$dest\Прочитай.txt",$readme,[Text.UTF8Encoding]::new($true))
 foreach ($entry in $enginePayload) {
     $packed = Join-IntifaceRelative $dest $entry.Path
@@ -217,6 +234,45 @@ $vars = @{
 }
 $before = @{}
 foreach ($key in $vars.Keys) { $before[$key] = [Environment]::GetEnvironmentVariable($key,'Process') }
+
+function Read-ReleaseOtaStamp([string]$Path) {
+    # Inspect compiler output, never load or invoke product code in the packer.
+    Add-Type -AssemblyName System.Reflection.Metadata
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $pe = [Reflection.PortableExecutable.PEReader]::new($stream,[Reflection.PortableExecutable.PEStreamOptions]::LeaveOpen)
+        try {
+            $reader = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader(
+                $pe,[Reflection.Metadata.MetadataReaderOptions]::Default,$null)
+            foreach ($handle in $reader.GetAssemblyDefinition().GetCustomAttributes()) {
+                $attribute = $reader.GetCustomAttribute($handle)
+                if ($attribute.Constructor.Kind -ne [Reflection.Metadata.HandleKind]::MemberReference) { continue }
+                $row = [Reflection.Metadata.Ecma335.MetadataTokens]::GetRowNumber($attribute.Constructor)
+                $ctor = $reader.GetMemberReference([Reflection.Metadata.Ecma335.MetadataTokens]::MemberReferenceHandle($row))
+                if ($ctor.Parent.Kind -ne [Reflection.Metadata.HandleKind]::TypeReference) { continue }
+                $row = [Reflection.Metadata.Ecma335.MetadataTokens]::GetRowNumber($ctor.Parent)
+                $type = $reader.GetTypeReference([Reflection.Metadata.Ecma335.MetadataTokens]::TypeReferenceHandle($row))
+                if ($reader.GetString($type.Namespace) -cne 'System.Reflection' -or
+                    $reader.GetString($type.Name) -cne 'AssemblyMetadataAttribute') { continue }
+                # Exact short UTF-8 metadata strings use one-byte lengths. Avoid
+                # mutating a boxed BlobReader struct at the PowerShell boundary.
+                $blob = $reader.GetBlobBytes($attribute.Value)
+                $key = 'PulseDeck.ReleaseOta'
+                $valuePosition = 3 + $key.Length
+                if ($blob.Length -lt $valuePosition -or $blob[0] -ne 1 -or $blob[1] -ne 0 -or
+                    $blob[2] -ne $key.Length -or [Text.Encoding]::UTF8.GetString($blob,3,$key.Length) -cne $key) {
+                    continue
+                }
+                if ($blob.Length -ne ($valuePosition+5) -or $blob[$valuePosition] -ne 2 -or
+                    [Text.Encoding]::UTF8.GetString($blob,($valuePosition+1),2) -cne 'v1' -or
+                    $blob[$valuePosition+3] -ne 0 -or $blob[$valuePosition+4] -ne 0) {
+                    throw 'Malformed or unexpected PulseDeck.ReleaseOta metadata.'
+                }
+                'v1'
+            }
+        } finally { $pe.Dispose() }
+    } finally { $stream.Dispose() }
+}
 
 function Assert-Files([string]$Folder) {
     $actual = @(Get-ChildItem -LiteralPath $Folder -Recurse -File -Force |
@@ -270,7 +326,8 @@ try {
         '-p:DebugSymbols=false','-p:NuGetAudit=false','-p:UseSharedCompilation=false','-p:Configuration=Release',
         '-p:Deterministic=true',"-p:PathMap=$src=/_/src",'-p:IncludeSourceRevisionInInformationalVersion=false')
     # Embedded identity comes from the approved seal; official packages exclude both CI-only modes.
-    $opts += @('-p:PulseDeckEnableEngineProbe=false', '-p:PulseDeckOtaWpfFixture=false')
+    $opts += @('-p:PulseDeckEnableEngineProbe=false', '-p:PulseDeckOtaWpfFixture=false',
+        "-p:PulseDeckReleaseOtaEnabled=$($EnableReleaseOta.IsPresent.ToString().ToLowerInvariant())")
     if ($embeddedSeal) {
         $opts += "-p:PulseDeckIntifaceForkSha256=$($embeddedSeal.EngineSha256)"
         $opts += "-p:PulseDeckIntifaceForkLength=$($embeddedSeal.EngineBytes.ToString([Globalization.CultureInfo]::InvariantCulture))"
@@ -284,7 +341,15 @@ try {
     $published = @(Get-ChildItem "$work\published" -Recurse -File -Force |
         ForEach-Object { [IO.Path]::GetRelativePath("$work\published", $_.FullName) })
     if (Compare-Object @('PulseDeck.exe') $published) { throw 'Review unexpected publish output.' }
-    $rc = Get-Content -Raw -LiteralPath "$src\app\bin\Release\net10.0-windows\win-x64\PulseDeck.runtimeconfig.json" | ConvertFrom-Json
+    $buildOutput = "$src\app\bin\Release\net10.0-windows\win-x64"
+    if ($WithOtaSource) {
+        foreach ($dll in @('PulseDeck.dll','PulseDeck.Updates.dll')) {
+            $stamps = @(Read-ReleaseOtaStamp (Join-Path $buildOutput $dll))
+            if (($EnableReleaseOta -and ($stamps.Count -ne 1 -or $stamps[0] -cne 'v1')) -or
+                (!$EnableReleaseOta -and $stamps.Count -ne 0)) { throw "Unexpected compiled OTA mode: $dll" }
+        }
+    }
+    $rc = Get-Content -Raw -LiteralPath (Join-Path $buildOutput 'PulseDeck.runtimeconfig.json') | ConvertFrom-Json
     $fw = @($rc.runtimeOptions.includedFrameworks | ForEach-Object { "$($_.name)/$($_.version)" })
     if (Compare-Object $fw @('Microsoft.NETCore.App/10.0.7','Microsoft.WindowsDesktop.App/10.0.7')) { throw 'Check embedded frameworks.' }
     [IO.File]::Copy("$work\published\PulseDeck.exe","$dest\PulseDeck.exe")
@@ -328,6 +393,7 @@ try {
     [pscustomobject]@{Tag=$Tag;Archive=$artifact;Count=$manifest.Count;Bytes=(Get-Item -LiteralPath $artifact).Length;
         SHA256=(Get-FileHash -LiteralPath $artifact).Hash;ExeSHA256=(Get-FileHash -LiteralPath "$dest\PulseDeck.exe").Hash;
         PayloadSHA256=(Get-FileHash -LiteralPath "$work\payload.csv").Hash;Timestamp=(Get-Date).ToString('o');
+        ReleaseOtaEnabled=$EnableReleaseOta.IsPresent;
         EmbeddedIntifaceManifestSHA256=$(if ($embeddedSeal) { $embeddedSeal.ManifestSha256 });
         EmbeddedIntifaceExeSHA256=$(if ($embeddedSeal) { $embeddedSeal.EngineSha256 })} |
         ConvertTo-Json | Tee-Object -FilePath "$work\package.json"
