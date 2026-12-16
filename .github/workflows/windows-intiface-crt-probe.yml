@@ -1,0 +1,47 @@
+name: Probe static CRT link evidence
+on:
+  push:
+    branches: [check/intiface-crt-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.repository == 'leenu34/PulseDeck'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Check linker diagnostic format on a small Rust program
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolchain = 'nightly-2026-09-28'
+          $pin = 'd080e7dff1b0fc54541545252818f8cccf995d05'
+          $target = 'x86_64-pc-windows-msvc'
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE) { throw 'Toolchain unavailable' }
+          $identity = @(rustc "+$toolchain" -Vv)
+          if ($LASTEXITCODE -or $identity -notcontains "commit-hash: $pin" -or $identity -notcontains "host: $target") { throw 'Unexpected compiler revision' }
+          $src = Join-Path $env:RUNNER_TEMP 'crt-probe.rs'
+          $exe = Join-Path $env:RUNNER_TEMP 'crt-probe.exe'
+          $map = Join-Path $env:RUNNER_TEMP 'crt-probe.map'
+          $log = Join-Path $env:RUNNER_TEMP 'crt-probe-link.log'
+          'fn main() { println!("{} {:?}", std::process::id(), std::time::SystemTime::now()); }' | Set-Content -LiteralPath $src -Encoding utf8
+          $env:VSLANG = '1033'
+          $env:RUSTC_LOG = 'rustc_codegen_ssa::back::link=info'
+          rustc "+$toolchain" $src --target $target -C 'target-feature=+crt-static' -C 'link-arg=/VERBOSE:LIB' -C "link-arg=/MAP:$map" -o $exe 1>$null 2>$log
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $map -PathType Leaf)) { throw 'Probe compilation failed, raw linker output withheld' }
+          $lines = @(Get-Content -LiteralPath $log)
+          $mapLines = @(Get-Content -LiteralPath $map)
+          $result = foreach ($archive in @('libcmt','libvcruntime','libucrt')) {
+            $paths = @($lines | ForEach-Object {
+              if ($_ -match ('(?i)\bSearching\s+"?([A-Z]:[\\/].*?[\\/]' + $archive + '\.lib)"?\s*:')) { $Matches[1] }
+            } | Sort-Object -Unique)
+            $members = @($lines | Where-Object { $_ -match ('(?i)\bLoaded\s+.*\b' + $archive + '(?:\.lib)?\s*\(') }).Count
+            $mapRows = @($mapLines | Where-Object { $_ -match ('(?i)\b' + $archive + '(?:\.lib)?\s*:') }).Count
+            $origin = if ($paths.Count -eq 1 -and $paths[0] -match '(?i)[\\/]VC[\\/]Tools[\\/]MSVC[\\/][0-9.]+[\\/]lib[\\/]x64[\\/]') { 'VS Tools' } elseif ($paths.Count -eq 1 -and $paths[0] -match '(?i)[\\/]Windows Kits[\\/]10[\\/]Lib[\\/][0-9.]+[\\/]ucrt[\\/]x64[\\/]') { 'Windows SDK' } else { 'unresolved' }
+            $hash = if ($origin -ne 'unresolved' -and (Test-Path -LiteralPath $paths[0] -PathType Leaf)) { (Get-FileHash -LiteralPath $paths[0]).Hash } else { $null }
+            [pscustomobject]@{ archive = "$archive.lib"; pathCount = $paths.Count; loadedLines = $members; mapRows = $mapRows; origin = $origin; sourceSha256 = $hash }
+          }
+          $summary = [pscustomobject]@{ onlyProbe = $true; engineBuilt = $false; redistributable = $false; archives = @($result) }
+          $summary | ConvertTo-Json -Depth 4
+          if (@($result | Where-Object { !$_.sourceSha256 -or $_.mapRows -lt 1 -or $_.loadedLines -lt 1 }).Count -ne 0) { throw 'Link format did not resolve every expected archive' }
