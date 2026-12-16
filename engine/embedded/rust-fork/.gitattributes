@@ -1,0 +1,3 @@
+*.patch text eol=lf
+approved-lock/Cargo.lock text eol=lf
+approved-lock/provenance.json text eol=lf
