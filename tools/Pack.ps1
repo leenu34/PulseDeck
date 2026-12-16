@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 <#
 .SYNOPSIS
   Build and smoke-test PulseDeck offline for Windows x64.
@@ -206,7 +206,7 @@ if ($EnableReleaseOta) {
         throw 'Review the packaged OTA instructions before enabling release OTA.'
     }
     $newNote = @(
-        'Для следующей версии открой «Обновление» → «Скачать и перезапустить».',
+        'Здесь обновления идут внутри PulseDeck, без браузера: «Обновление» → «Проверить и обновить».',
         'Закрой игру и вернись к списку профилей перед обновлением.',
         'Прошлая папка остаётся для ручного возврата. Не отключай защиту Windows.'
     ) -join [Environment]::NewLine
