@@ -16,6 +16,9 @@
   The launcher is always built from source, never copied from the ZIP.
   -WithOtaSource deliberately includes reviewed updater source and adds the
   "updates" offline preview. It does not configure or enable a release feed.
+  -WithEmbeddedSource adds the reviewed embedded-engine bridge source; without
+  a seal the app remains external-only. A reviewed seal is optional and only
+  accepted on Windows GitHub-hosted CI. Never enables the hardware test probe.
   No package feeds, downloads, game launch, device I/O, signing or publishing.
   Build outputs and screenshots are written under release/ inside the checkout.
 #>
@@ -24,7 +27,10 @@ param(
     [Parameter(Mandatory)][string]$InputZip,
     [ValidatePattern('^[a-zA-Z0-9_-]{1,48}$')][string]$Tag = ('pack-' + [Guid]::NewGuid().ToString('N')),
     [switch]$VerifyOnly,
-    [switch]$WithOtaSource
+    [switch]$WithOtaSource,
+    [switch]$WithEmbeddedSource,
+    [string]$EmbeddedSealDirectory = '',
+    [string]$EmbeddedSealManifestSha256 = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -45,6 +51,20 @@ foreach ($p in @($PSScriptRoot, $repo, "$repo\release", $archivePath, "$repo\app
     }
 }
 if (!$VerifyOnly -and (Test-Path -LiteralPath $work)) { throw "Output already exists: $Tag" }
+$enginePayload = @()
+$embeddedSeal = $null
+if ($WithEmbeddedSource -or $EmbeddedSealDirectory -or $EmbeddedSealManifestSha256) {
+    . "$PSScriptRoot\IntifaceSeal.ps1"
+    Assert-IntifaceHostedCI
+    if ([bool]$EmbeddedSealDirectory -ne [bool]$EmbeddedSealManifestSha256) {
+        throw 'Supply both embedded seal path and reviewed manifest SHA-256.'
+    }
+    if ($EmbeddedSealDirectory) {
+        if (!$VerifyOnly -and !$WithEmbeddedSource) { throw 'Embedded payload requires embedded bridge sources.' }
+        $embeddedSeal = Read-IntifaceSeal $EmbeddedSealDirectory $EmbeddedSealManifestSha256
+        $enginePayload = @($embeddedSeal.Files)
+    }
+}
 $lock = @(Import-Csv -Encoding utf8 -LiteralPath "$PSScriptRoot\modules.lock.csv")
 if ($lock.Count -ne 10) { throw 'Review the complete tosu and license lock.' }
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -71,6 +91,22 @@ try {
             if ((Get-FileHash -LiteralPath $to).Hash -ne $r.SHA256) { throw 'Changed during extraction.' }
         }
     }
+    if ($VerifyOnly -and $enginePayload.Count) {
+        $namespaceEntries = @($zip.Entries | Where-Object {
+            $_.FullName -match '^(?i:PulseDeck[\\/](?:engine[\\/]intiface|Info[\\/]intiface)(?:[\\/]|$))'
+        } | ForEach-Object FullName)
+        if (Compare-Object @($enginePayload | ForEach-Object { 'PulseDeck/' + $_.Path }) $namespaceEntries -CaseSensitive) {
+            throw 'Unexpected embedded engine archive layout.'
+        }
+        foreach ($item in $enginePayload) {
+            $entry = $zip.GetEntry('PulseDeck/' + $item.Path)
+            if (!$entry -or $entry.Length -ne $item.Bytes) { throw 'Embedded engine entry missing or changed.' }
+            $verify = $entry.Open()
+            try { if ((Get-FileHash -InputStream $verify).Hash -cne $item.Sha256) { throw 'Embedded engine archive hash mismatch.' } }
+            finally { $verify.Dispose() }
+        }
+        "Verified $($enginePayload.Count) sealed embedded engine files in the input ZIP."
+    }
     "Verified $($lock.Count) pinned tosu and notice files."
 } finally { $zip.Dispose() }
 if ($VerifyOnly) { return }
@@ -96,7 +132,14 @@ $files = @(
 )
 if ($WithOtaSource) {
     $files += @(
+        'app\UpdateLauncherBridge.cs',
+        'app\UpdateReady.cs',
         'app\UpdateRestart.cs',
+        'updates\waiter\Grant.cs',
+        'updates\waiter\OriginalHandle.cs',
+        'updates\waiter\WaiterHost.cs',
+        'updates\waiter\SignedCandidateBoundary.cs',
+        'updates\waiter\RestartAfterExitAdapter.cs',
         'updates\src\Manifest.cs',
         'updates\src\PortableArchive.cs',
         'updates\src\PortablePaths.cs',
@@ -107,11 +150,26 @@ if ($WithOtaSource) {
         'updates\src\UpdateVersion.cs'
     )
 }
+if ($WithEmbeddedSource) {
+    $files += @(
+        'app\Session\DeviceBackend.cs',
+        'engine\embedded\src\AuthenticatedWindowsHost.cs',
+        'engine\embedded\src\EngineCoordinator.cs',
+        'engine\embedded\src\WindowsEngineHost.cs',
+        'engine\embedded\src\PulseDeck.EmbeddedEngine.csproj',
+        'engine\embedded\client-auth\src\AuthenticatedEngineConnector.cs',
+        'engine\embedded\client-auth\src\AuthorizationHandler.cs',
+        'engine\embedded\client-auth\src\EngineSecret.cs',
+        'engine\embedded\client-auth\src\PulseDeck.EmbeddedClient.csproj'
+    )
+}
 $viewsToCheck = @('osu','cs2','help','osu-pane','cs2-pane','switch')
 if ($WithOtaSource) { $viewsToCheck += 'updates' }
 $listing = foreach ($file in $files) {
     $parent = Get-Item -LiteralPath (Split-Path -Parent "$repo\$file") -Force
-    if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Invalid source path: $file" }
+    for ($cursor=$parent; $null -ne $cursor; $cursor=$cursor.Parent) {
+        if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Invalid source path: $file" }
+    }
     $source = Get-Item -LiteralPath "$repo\$file" -Force
     if ($source.PSIsContainer -or ($source.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Invalid source: $file" }
     if (Select-String -Quiet -LiteralPath $source.FullName -Pattern '(?i)[a-z]:\\users\\|[a-z]:\\development\\|\b(password|secret|api_key)\s*=\s*"|BEGIN (\w+ )?PRIVATE KEY|github_pat_|ghp_[a-zA-Z0-9]{30,}') {
@@ -124,7 +182,9 @@ $listing = foreach ($file in $files) {
     [pscustomobject]@{File=$file;SHA256=(Get-FileHash -LiteralPath "$src\$file").Hash}
 }
 $listing | Export-Csv -Encoding utf8 -LiteralPath "$work\source.csv"
-$version = ([xml](Get-Content -Raw -LiteralPath "$src\app\PulseDeck.csproj")).Project.PropertyGroup.Version
+$versionProperty = ([xml](Get-Content -Raw -LiteralPath "$src\app\PulseDeck.csproj")).SelectNodes('/Project/PropertyGroup/Version')
+if ($versionProperty.Count -ne 1) { throw 'Expected one project version.' }
+$version = $versionProperty[0].InnerText
 if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') { throw 'Invalid version.' }
 $releaseName = "PulseDeck-$($version)-win-x64.zip"
 $readme = Get-Content -Raw -Encoding utf8 -LiteralPath "$PSScriptRoot\readme.ru.txt"
@@ -132,6 +192,13 @@ if (!$readme.StartsWith("PulseDeck   $version   |   Windows x64",[StringComparis
     throw 'The packaged readme is for another version.'
 }
 [IO.File]::WriteAllText("$dest\Прочитай.txt",$readme,[Text.UTF8Encoding]::new($true))
+foreach ($entry in $enginePayload) {
+    $packed = Join-IntifaceRelative $dest $entry.Path
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($packed))
+    [IO.File]::Copy($entry.Source,$packed,$false)
+    if ((Get-Item -LiteralPath $packed).Length -ne $entry.Bytes -or
+        (Get-FileHash -LiteralPath $packed).Hash -cne $entry.Sha256) { throw 'Sealed Intiface bytes changed during staging.' }
+}
 [void][IO.Directory]::CreateDirectory("$work\temp")
 '<configuration><packageSources><clear/></packageSources></configuration>' |
     Set-Content -LiteralPath "$work\offline.config" -Encoding utf8
@@ -198,6 +265,14 @@ try {
         '-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:DebugType=none',
         '-p:DebugSymbols=false','-p:NuGetAudit=false','-p:UseSharedCompilation=false','-p:Configuration=Release',
         '-p:Deterministic=true',"-p:PathMap=$src=/_/src",'-p:IncludeSourceRevisionInInformationalVersion=false')
+    # Neither a machine env var nor a neighbouring file can enable a production engine pin or test probe.
+    $opts += '-p:PulseDeckEnableEngineProbe=false'
+    if ($embeddedSeal) {
+        $opts += "-p:PulseDeckIntifaceForkSha256=$($embeddedSeal.EngineSha256)"
+        $opts += "-p:PulseDeckIntifaceForkLength=$($embeddedSeal.EngineBytes.ToString([Globalization.CultureInfo]::InvariantCulture))"
+    } else {
+        $opts += @('-p:PulseDeckIntifaceForkSha256=', '-p:PulseDeckIntifaceForkLength=')
+    }
     & $dotnet restore "$src\app\PulseDeck.csproj" @opts --configfile "$work\offline.config" --disable-build-servers
     if ($LASTEXITCODE) { throw 'Offline restore failed. Check your .NET SDK and local runtime packs.' }
     & $dotnet publish "$src\app\PulseDeck.csproj" @opts --no-restore --disable-build-servers -c Release -o "$work\published"
@@ -214,6 +289,12 @@ try {
             (Get-FileHash -LiteralPath "$dest\Info\src\$($r.File)").Hash -ne $r.SHA256) { throw "Source changed during build: $($r.File)" }
     }
     $expected = @($lock.File) + @($files | ForEach-Object { "Info\src\$_" }) + @('PulseDeck.exe','Прочитай.txt')
+    $expected += @($enginePayload | ForEach-Object { $_.Path.Replace('/','\') })
+    foreach ($entry in $enginePayload) {
+        $packed = Join-IntifaceRelative $dest $entry.Path
+        if ((Get-Item -LiteralPath $packed).Length -ne $entry.Bytes -or
+            (Get-FileHash -LiteralPath $packed).Hash -cne $entry.Sha256) { throw 'Sealed Intiface bytes changed during build.' }
+    }
     $manifest = foreach ($name in ($expected | Sort-Object)) {
         $file = Get-Item -LiteralPath "$dest\$name"
         [pscustomobject]@{File=$name;Bytes=$file.Length;SHA256=(Get-FileHash -LiteralPath $file.FullName).Hash}
@@ -242,7 +323,9 @@ try {
     }
     [pscustomobject]@{Tag=$Tag;Archive=$artifact;Count=$manifest.Count;Bytes=(Get-Item -LiteralPath $artifact).Length;
         SHA256=(Get-FileHash -LiteralPath $artifact).Hash;ExeSHA256=(Get-FileHash -LiteralPath "$dest\PulseDeck.exe").Hash;
-        PayloadSHA256=(Get-FileHash -LiteralPath "$work\payload.csv").Hash;Timestamp=(Get-Date).ToString('o')} |
+        PayloadSHA256=(Get-FileHash -LiteralPath "$work\payload.csv").Hash;Timestamp=(Get-Date).ToString('o');
+        EmbeddedIntifaceManifestSHA256=$(if ($embeddedSeal) { $embeddedSeal.ManifestSha256 });
+        EmbeddedIntifaceExeSHA256=$(if ($embeddedSeal) { $embeddedSeal.EngineSha256 })} |
         ConvertTo-Json | Tee-Object -FilePath "$work\package.json"
 } finally {
     foreach ($key in $before.Keys) { [Environment]::SetEnvironmentVariable($key,$before[$key],'Process') }
