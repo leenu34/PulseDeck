@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
+using PulseDeck.EmbeddedClient;
 
 namespace PulseDeck.EmbeddedEngine;
 
@@ -26,6 +27,7 @@ internal interface IEngineChild
 {
     int Id { get; }
     bool Exited { get; }
+    bool CleanExit { get; }
     Task TerminateOwnedAsync();
 }
 internal interface IEngineHost
@@ -33,7 +35,7 @@ internal interface IEngineHost
     IDisposable? AcquireLease();
     bool TrustedBinaryPresent();
     EngineProbe Probe(int? ownPid);
-    IEngineChild SpawnVerified(string serverName);
+    Task<IEngineChild> SpawnVerifiedAsync(string serverName,CancellationToken token);
 }
 
 /// <summary>Owns an optional loopback-only CLI transport. No SDK, haptic commands, scan or automatic fallback.</summary>
@@ -56,8 +58,12 @@ public sealed class EngineCoordinator
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    public static EngineCoordinator CreateForWindows(bool enableExperimentalEngine = false) =>
-        new(new WindowsEngineHost(), Task.Delay, enableExperimentalEngine, Environment.ProcessId);
+    public static EngineCoordinator CreateForWindows(string? trustedForkSha256=null,long expectedBytes=0,EngineSecret? credential=null,bool enableRadio=true)
+    {
+        bool enabled=!string.IsNullOrEmpty(trustedForkSha256) && expectedBytes>0 && credential!=null;
+        IEngineHost host=enabled?new AuthenticatedWindowsHost(trustedForkSha256!,expectedBytes,credential!,enableRadio):new WindowsEngineHost();
+        return new(host,Task.Delay,enabled,Environment.ProcessId);
+    }
 
     static bool IsListener(OwnedSocket row) => row.Phase == SocketPhase.Listening;
     static bool External(EngineProbe snapshot) =>
@@ -110,7 +116,7 @@ public sealed class EngineCoordinator
             if (External(snapshot)) { CloseLocalLease(); return ResolveExternal(snapshot); }
             var name = $"PulseDeck Engine {Convert.ToHexString(RandomNumberGenerator.GetBytes(12))}";
             ct.ThrowIfCancellationRequested();
-            child = host.SpawnVerified(name);  // CLI binds explicit 127.0.0.1:0; OS picks private port atomically.
+            child = await host.SpawnVerifiedAsync(name,ct).ConfigureAwait(false);  // CLI binds explicit 127.0.0.1:0; OS picks private port atomically.
             for (int attempt = 0; attempt < 50; attempt++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -170,7 +176,7 @@ public sealed class EngineCoordinator
     }
 
     /// <summary>Callback must verify output safety, bounded scan cancellation and SDK disconnect before retiring child.</summary>
-    public async Task<bool> StopAfterVerifiedDrainAsync(EngineLease lease, Func<CancellationToken, Task<bool>> verifiedDrain)
+    public async Task<bool> StopAfterVerifiedDrainAsync(EngineLease lease, Func<CancellationToken, Task<bool>> verifiedDrain,bool requireGracefulExit=false)
     {
         ArgumentNullException.ThrowIfNull(verifiedDrain);
         await operations.WaitAsync().ConfigureAwait(false);
@@ -183,7 +189,7 @@ public sealed class EngineCoordinator
                 if (!await verifiedDrain(deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false)) return false;
             }
             catch { return false; } // Do not report a safe stop or retire a live child without verified output drain.
-            return await StopOwnedCore().ConfigureAwait(false);
+            return await StopOwnedCore(requireGracefulExit).ConfigureAwait(false);
         }
         finally { operations.Release(); }
     }
@@ -194,14 +200,14 @@ public sealed class EngineCoordinator
         localLease = null;
     }
 
-    async Task<bool> StopOwnedCore()
+    async Task<bool> StopOwnedCore(bool requireGracefulExit=false)
     {
         if (child == null) { CloseLocalLease(); return true; }
         try
         {
             await child.TerminateOwnedAsync().WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             if (!child.Exited) throw new InvalidOperationException();
-            child = null; current = null; drainRequired=false; CloseLocalLease(); return true;
+            bool acceptable=!requireGracefulExit||child.CleanExit; child = null; current = null; drainRequired=false; CloseLocalLease(); return acceptable;
         }
         catch { faulted = true; return false; }
     }

@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using Buttplug.Client;
+using PulseDeck.Session;
 namespace PulseDeck.CsProfile;
 
 public partial class CsPane:UserControl {
@@ -19,6 +20,8 @@ public partial class CsPane:UserControl {
     const int StaleMs=3000;
     internal string gsiDetail="GSI: ожидание CS2";
     ButtplugClient? client;
+    DeviceBackend.DeviceBackendConnection? deviceConnection;
+    bool strictScanUnconfirmed;
     bool running,closing,scanning,stopping;
     uint? selected;
     bool wasPaused, needsReconnect, hasFocusedRun;
@@ -259,17 +262,19 @@ public partial class CsPane:UserControl {
     }
     Task Disconnect(){
         var c=client;client=null;
+        var link=deviceConnection;deviceConnection=null;
         if(c==null)return disconnectTask;
         ClearSessionLimit();
-        return disconnectTask=DisconnectCore(c,disconnectTask);
+        return disconnectTask=DisconnectCore(c,link,disconnectTask);
     }
-    async Task DisconnectCore(ButtplugClient c,Task prior){
+    async Task DisconnectCore(ButtplugClient c,DeviceBackend.DeviceBackendConnection? link,Task prior){
         try{
             await prior;
-            await c.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            if(link==null)await c.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            else if(!await link.RetireAfterDrainAsync(!outputUnconfirmed&&!strictScanUnconfirmed))throw new IOException();
         }catch{
             disconnectFailed=true;
-            Footer.Text="Остановка Intiface не подтверждена. При необходимости останови Engine в Intiface.";
+            Footer.Text="Остановка Intiface не подтверждена. Проверь устройство и перезапусти PulseDeck.";
         }
     }
     bool ConnectedToSelection(){
@@ -314,20 +319,30 @@ public partial class CsPane:UserControl {
             c.ServerDisconnect+=(_,_)=>OnLost(c);
             c.PingTimeout+=(_,_)=>OnLost(c);
             c.DeviceRemoved+=(_,args)=>OnLost(c,args.Device);
-            await c.ConnectAsync(new ButtplugWebsocketConnector(new Uri("ws://127.0.0.1:12345"))).WaitAsync(TimeSpan.FromSeconds(6));
+            strictScanUnconfirmed=false;
+            var link=deviceConnection=await DeviceBackend.Shared.ConnectForFindAsync(c);
+            link.OwnershipLost+=()=>OnLost(c);
+            if(!link.IsSafe)throw new DeviceBackendException("Подключение встроенного Intiface потеряно.");
             if(!c.Devices.Any()&&!closing){
                 Note.Text="Поиск устройств…";
-                await c.StartScanningAsync().WaitAsync(TimeSpan.FromSeconds(4));
-                for(int i=0;i<60&&!closing&&!c.Devices.Any();i++)await Task.Delay(150);
-                try{await c.StopScanningAsync().WaitAsync(TimeSpan.FromSeconds(2));}catch{}
+                try{
+                    using var startScan=new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                    await c.StartScanningAsync(startScan.Token).WaitAsync(startScan.Token);
+                    for(int i=0;i<60&&!closing&&link.IsSafe&&!c.Devices.Any();i++)await Task.Delay(150);
+                }finally{
+                    using var stopScan=new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    try{await c.StopScanningAsync(stopScan.Token).WaitAsync(stopScan.Token);}
+                    catch{if(link.IsEmbedded)strictScanUnconfirmed=true;}
+                }
             }
             if(closing)return;
-            if(!c.Connected)throw new IOException();
+            if(strictScanUnconfirmed||!link.IsSafe||!c.Connected)throw new DeviceBackendException("Поиск устройства не удалось безопасно завершить.");
             foreach(var d in c.Devices.Where(d=>d.HasOutput(Buttplug.Core.Messages.OutputType.Vibrate)))
                 Devices.Items.Add(new System.Windows.Controls.ComboBoxItem{Content=$"{d.Name}  ·  #{d.Index}",Tag=d});
             if(Devices.Items.Count==1)Devices.SelectedIndex=0;
-            Note.Text=Devices.Items.Count==0?"Нет устройств с вибрацией. Проверь Bluetooth и вкладку Devices.":"Intiface подключён. Проверь выбранное устройство.";
-        }catch{Note.Text="Нет связи. Проверь Start Engine и порт 12345.";await Disconnect();}
+            Note.Text=Devices.Items.Count==0?"Нет устройств с вибрацией. Проверь Bluetooth.":"Intiface подключён. Проверь выбранное устройство.";
+        }catch(DeviceBackendException ex){Note.Text=ex.Message;await Disconnect();}
+        catch{Note.Text="Нет подтверждённой связи с Intiface.";await Disconnect();}
         finally{scanning=false;LockControls();}
     }
     void StartRun(object s,RoutedEventArgs e){
@@ -340,12 +355,12 @@ public partial class CsPane:UserControl {
             var item=Devices.SelectedItem as System.Windows.Controls.ComboBoxItem;
             var c=client;
             var d=c?.Devices.FirstOrDefault(x=>ReferenceEquals(x,item?.Tag));
-            if(d==null||c?.Connected!=true){Note.Text="Нажми «Найти» и выбери устройство.";return;}
+            if(d==null||c?.Connected!=true||deviceConnection?.IsSafe==false){Note.Text="Нажми «Найти» и выбери устройство.";return;}
             selected=d.Index;activeDevice=d;
             send=async x=>{
                 if(!ValidMotorCommand(x,allowHundred))throw new IOException("Недопустимая мощность для альфа-версии PulseDeck.");
                 if(!ReferenceEquals(c,client)||!ReferenceEquals(d,activeDevice)
-                    ||(x>0&&(!running||closing||stopping||wasPaused||!ConnectedToSelection()||!CsForeground())))
+                    ||(x>0&&(deviceConnection?.IsSafe==false||!running||closing||stopping||wasPaused||!ConnectedToSelection()||!CsForeground())))
                     throw new IOException("Сеанс устройства завершён.");
                 // Each command has its own deadline. Never pass the cancelled pulse token to zero.
                 using var deadline=new CancellationTokenSource(CommandTimeout);
@@ -546,7 +561,7 @@ public partial class CsPane:UserControl {
     void Watchdog(bool foreground,long now){
         if(closing)return;
         if(running && selected!=null){
-            if(!ConnectedToSelection()){FaultDevice();return;}
+            if((deviceConnection?.IsSafe==false||!ConnectedToSelection())){FaultDevice();return;}
             if(now>=nextConflictCheck){
                 nextConflictCheck=now+500;
                 if(Conflict())return;
@@ -575,7 +590,7 @@ public partial class CsPane:UserControl {
         Mode.Text=$"{sample.Hp} HP";
         if(!running)return;
         hasFocusedRun=true;
-        if(selected!=null && !ConnectedToSelection()){FaultDevice();return;}
+        if(selected!=null && (deviceConnection?.IsSafe==false||!ConnectedToSelection())){FaultDevice();return;}
         if(sample.Reset || wasPaused){
             // First valid packet after a boundary is the new baseline, never a trigger.
             activeDamage=null;cancel?.Cancel();cancel?.Dispose();cancel=new();wasPaused=false;

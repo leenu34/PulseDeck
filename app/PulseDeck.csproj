@@ -17,11 +17,19 @@
   <ItemGroup>
     <PackageReference Include="Buttplug" Version="5.0.1" />
     <ProjectReference Include="..\updates\src\PulseDeck.Updates.csproj" />
+    <ProjectReference Include="..\engine\embedded\src\PulseDeck.EmbeddedEngine.csproj" />
     <Using Include="System.IO" />
     <Compile Include="..\updates\waiter\Grant.cs" Link="UpdateWaiter\Grant.cs" />
     <Compile Include="..\updates\waiter\OriginalHandle.cs" Link="UpdateWaiter\OriginalHandle.cs" />
     <Compile Include="..\updates\waiter\WaiterHost.cs" Link="UpdateWaiter\WaiterHost.cs" />
     <Compile Include="..\updates\waiter\SignedCandidateBoundary.cs" Link="UpdateWaiter\SignedCandidateBoundary.cs" />
     <Compile Include="..\updates\waiter\RestartAfterExitAdapter.cs" Link="UpdateWaiter\RestartAfterExitAdapter.cs" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(PulseDeckEnableEngineProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);PULSEDECK_CI_ENGINE_PROBE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PulseDeckIntifaceForkSha256)' != '' and '$(PulseDeckIntifaceForkLength)' != ''">
+    <AssemblyMetadata Include="PulseDeck.IntifaceForkSha256" Value="$(PulseDeckIntifaceForkSha256)" />
+    <AssemblyMetadata Include="PulseDeck.IntifaceForkLength" Value="$(PulseDeckIntifaceForkLength)" />
   </ItemGroup>
 </Project>

@@ -219,7 +219,7 @@ public partial class MainWindow : Window
         ModuleInfo.Foreground=ready?Gray:Amber;
         GameTitle.Text=cs?"Связь с CS2":"Окно игры";
         GameInfo.Text=cs?"Настройка GSI внутри профиля":osuOn?"osu! открыта · используй lazer":"Открой игру обычным способом";
-        EngineInfo.Text=central?"Приложение открыто · проверь Engine":"Для устройства нужен Start Engine";
+        ShowEngineStatus(central);
         ActionNote.Text=blockedUntilRestart?"Профили заблокированы до перезапуска PulseDeck. Проверь, что устройство остановилось.":
             processCheckFailed?"Не удалось проверить открытые приложения. Повтори запуск.":
             legacy?"Закрой отдельный LazerLink перед запуском встроенного профиля.":
@@ -232,6 +232,27 @@ public partial class MainWindow : Window
             "Сила при открытии до 20%. Предел 50%; до 100% только вручную на этот сеанс. «Стоп» виден в каждом профиле.";
         AutoLabel.Text=AutoPick.IsChecked==true?"Автовыбор по окну игры":"Ручной выбор";
         AutoDot.Fill=AutoPick.IsChecked==true?Green:Gray;
+    }
+
+    void ShowEngineStatus(bool centralOpen)
+    {
+        // Dashboard and --check never start the service or look for a device.
+        EngineTitle.Text="Intiface Central";
+        EngineInfo.Text=centralOpen?"Central открыт · проверь Start Engine":"Внешний движок · нажми Start Engine";
+        if(preview)return;
+        try
+        {
+            var backend=DeviceBackend.Shared;
+            if(!backend.BuiltInPackaged)return;
+            EngineTitle.Text="Intiface";
+            var status=backend.StatusText;
+            EngineInfo.Text=string.IsNullOrWhiteSpace(status)?"Режим зависит от комплекта":status;
+        }
+        catch
+        {
+            EngineTitle.Text="Intiface";
+            EngineInfo.Text="Не удалось проверить состояние движка";
+        }
     }
 
     void LiveState()

@@ -70,10 +70,10 @@ internal sealed class WindowsEngineHost : IEngineHost
         catch (IOException) { return null; }
     }
 
-    static int[] KnownExternalIds(int? ownPid)
+    internal static int[] KnownExternalIds(int? ownPid)
     {
         var ids = new HashSet<int>();
-        foreach (var name in new[] { "intiface_central", "IntifaceCentral", "intiface-engine", "intiface-engine-linux" })
+        foreach (var name in new[] { "intiface_central", "IntifaceCentral", "intiface-engine", "PulseDeck-IntifaceEngine" })
         {
             var processes = Process.GetProcessesByName(name);
             try { foreach (var p in processes) if (p.Id != ownPid) ids.Add(p.Id); }
@@ -88,62 +88,10 @@ internal sealed class WindowsEngineHost : IEngineHost
         ["--websocket-listen-address", "127.0.0.1:0", "--server-name", serverName,
             "--max-ping-time", "2000", "--use-bluetooth-le"];
 
-    public IEngineChild SpawnVerified(string serverName)
-    {
-        using var file = OpenVerifiedBinary(out var path);
-        var psi = new ProcessStartInfo(path)
-        {
-            UseShellExecute = false, CreateNoWindow = true,
-            WorkingDirectory = Environment.SystemDirectory,
-            RedirectStandardOutput = true, RedirectStandardError = true
-        };
-        psi.Environment["PATH"] = Environment.SystemDirectory;
-        psi.Environment["RUST_LOG"] = "off";
-        psi.Environment["RUST_BACKTRACE"] = "0";
-        foreach (var arg in Args(serverName)) psi.ArgumentList.Add(arg);
-        // No service registration, no raw commands, REST, device WS, multicast or network adapter binding.
-        var job = WindowsJob.CreateKillOnClose();
-        Process? p = null;
-        try
-        {
-            p = Process.Start(psi) ?? throw new IOException("Engine did not start");
-            WindowsJob.Assign(job, p);
-            p.OutputDataReceived += static (_, _) => { }; // Drain without retaining payloads or addresses.
-            p.ErrorDataReceived += static (_, _) => { };
-            p.BeginOutputReadLine(); p.BeginErrorReadLine();
-            return new WindowsChild(p, job);
-        }
-        catch
-        {
-            // Only our newly launched Process object, not PID lookup or someone else's backend.
-            if (p != null)
-            {
-                try { if (!p.HasExited) p.Kill(entireProcessTree: false); }
-                catch (InvalidOperationException) { }
-                finally { p.Dispose(); }
-            }
-            job.Dispose();
-            throw;
-        }
-    }
-
-    sealed class WindowsChild(Process process, SafeFileHandle job) : IEngineChild
-    {
-        readonly int id = process.Id;
-        bool closed;
-        public int Id => id;
-        public bool Exited => closed || process.HasExited;
-        public async Task TerminateOwnedAsync()
-        {
-            if (closed) return;
-            try { if (!process.HasExited) process.Kill(entireProcessTree: false); }
-            catch (InvalidOperationException) when (process.HasExited) { }
-            await process.WaitForExitAsync().ConfigureAwait(false);
-            closed = true; process.Dispose(); job.Dispose();
-        }
-    }
+    // The audited upstream artifact has no auth extension. It must never be launched by product code.
+    public Task<IEngineChild> SpawnVerifiedAsync(string serverName,CancellationToken token)
+        => Task.FromException<IEngineChild>(new InvalidOperationException("The stock engine cannot be bundled for authenticated use."));
 }
-
 [SupportedOSPlatform("windows")]
 internal static class WindowsTcpTable
 {

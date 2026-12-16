@@ -51,6 +51,32 @@ jobs:
           ENGINE_REVIEW_COMPILE: ${{ inputs.review_compile }}
         run: |
           ./engine/embedded/rust-fork/Build-HostedWindows.ps1 -Mode $env:ENGINE_MODE -ReviewCompile:($env:ENGINE_REVIEW_COMPILE -eq 'true')
+      - name: Install .NET for the locked candidate smoke fixture
+        if: "success() && inputs.mode == 'locked'"
+        uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Exercise packaged PulseDeck without Central or hardware
+        if: "success() && inputs.mode == 'locked'"
+        shell: pwsh
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+          DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $PWD 'engine-ci-output/locked-candidate/PulseDeck-IntifaceEngine.exe'
+          $manifest = Get-Content -LiteralPath 'engine-ci-output/locked-candidate/candidate.json' -Raw | ConvertFrom-Json
+          $digest = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
+          $bytes = (Get-Item -LiteralPath $bin).Length
+          if ($digest -ine $manifest.sha256 -or $bytes -ne $manifest.bytes) { throw 'Locked candidate seal mismatch.' }
+          $probeRoot = Join-Path $env:RUNNER_TEMP ('pulsedeck-ci-package-' + [Guid]::NewGuid().ToString('N'))
+          dotnet publish app/PulseDeck.csproj -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.7 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:ContinuousIntegrationBuild=true -p:PulseDeckEnableEngineProbe=true "-p:PulseDeckIntifaceForkSha256=$digest" "-p:PulseDeckIntifaceForkLength=$bytes" -o $probeRoot
+          if ($LASTEXITCODE -ne 0) { throw 'CI-only PulseDeck publish failed.' }
+          $engineDir = Join-Path $probeRoot 'engine/intiface'
+          [void][IO.Directory]::CreateDirectory($engineDir)
+          Copy-Item -LiteralPath $bin -Destination (Join-Path $engineDir 'PulseDeck-IntifaceEngine.exe')
+          $appDigest = (Get-FileHash -LiteralPath (Join-Path $probeRoot 'PulseDeck.exe') -Algorithm SHA256).Hash
+          ./qa/Test-BundledIntiface.ps1 -PackageRoot $probeRoot -ExpectedEngineSha256 $digest -ExpectedAppSha256 $appDigest
       - name: Upload lock and review evidence (no executable)
         if: "always() && !cancelled()"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

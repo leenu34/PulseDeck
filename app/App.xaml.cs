@@ -19,6 +19,20 @@ public partial class App : Application
     {
         base.OnStartup(e);
         var args=e.Args;
+#if PULSEDECK_CI_ENGINE_PROBE
+        if(args.Length>0&&args[0]=="--ci-embedded-intiface-smoke")
+        {
+            if(args.Length!=2||!TryCiProbeDestination(args[1],out var output))
+            {Shutdown(2);return;}
+            try
+            {
+                int status=await Session.DeviceBackend.RunHeadlessProbeAsync(output!);
+                Shutdown(status);
+            }
+            catch{Shutdown(4);}
+            return;
+        }
+#endif
         if(args.Length==1&&args[0]==WaiterHost.Argument)
         {
             if(!UpdateLauncherBridge.ProductionReady){Shutdown(2);return;}
@@ -81,6 +95,39 @@ public partial class App : Application
         }
         catch{Shutdown(4);}
     }
+
+#if PULSEDECK_CI_ENGINE_PROBE
+    static bool TryCiProbeDestination(string path,out string? output)
+    {
+        output=null;
+        if(!OperatingSystem.IsWindows()||
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"||
+            Environment.GetEnvironmentVariable("RUNNER_OS")!="Windows"||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")return false;
+        try
+        {
+            static bool LocalAbsolute(string? value)=>value is {Length:>=4}&&char.IsAsciiLetter(value[0])&&
+                value[1]==':'&&!value.AsSpan(2).Contains(':')&&Path.IsPathFullyQualified(value);
+            string? runnerTemp=Environment.GetEnvironmentVariable("RUNNER_TEMP");
+            if(!LocalAbsolute(runnerTemp)||!LocalAbsolute(path))return false;
+            string root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(runnerTemp!));
+            string full=Path.GetFullPath(path);
+            if(!full.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||
+                !string.Equals(Path.GetExtension(full),".json",StringComparison.OrdinalIgnoreCase)||
+                File.Exists(full)||Directory.Exists(full))return false;
+            string leaf=Path.GetFileName(full);
+            if(leaf.Length>90||leaf.Any(c=>!char.IsAsciiLetterOrDigit(c)&&c is not ('.' or '_' or '-')))return false;
+            for(string? dir=Path.GetDirectoryName(full);dir!=null;dir=Path.GetDirectoryName(dir))
+            {
+                if(!Directory.Exists(dir)||(File.GetAttributes(dir)&(FileAttributes.ReparsePoint|FileAttributes.Device))!=0)
+                    return false;
+            }
+            output=full;
+            return true;
+        }
+        catch{return false;}
+    }
+#endif
 
     MainWindow CreateGui()
     {

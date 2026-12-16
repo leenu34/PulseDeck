@@ -78,7 +78,7 @@ sealed class FakeHost : IEngineHost
         return ownPid.HasValue?
             Snapshot with { Sockets=Snapshot.Sockets.Concat(Live ?? AfterSpawn).ToArray() } : Snapshot;
     }
-    public IEngineChild SpawnVerified(string name) { Spawns++; return Child; }
+    public Task<IEngineChild> SpawnVerifiedAsync(string name,CancellationToken token) { Spawns++; return Task.FromResult<IEngineChild>(Child); }
     sealed class Lease(Action release) : IDisposable { public void Dispose()=>release(); }
 }
 sealed class FakeChild : IEngineChild
@@ -86,5 +86,6 @@ sealed class FakeChild : IEngineChild
     internal int Terminations;
     public int Id=>700;
     public bool Exited=>Terminations!=0;
+    public bool CleanExit=>Exited;
     public Task TerminateOwnedAsync(){Terminations++;return Task.CompletedTask;}
 }

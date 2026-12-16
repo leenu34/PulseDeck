@@ -11,11 +11,14 @@ using System.Text.Json.Nodes;
 using System.Diagnostics;
 using System.IO;
 using Buttplug.Client;
+using PulseDeck.Session;
 namespace PulseDeck.OsuProfile;
 public partial class OsuPane:UserControl {
     readonly HttpClient http=new(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false}){Timeout=TimeSpan.FromMilliseconds(500),MaxResponseContentBufferSize=4000000};
     Process? owner;
     ButtplugClient? client;
+    DeviceBackend.DeviceBackendConnection? deviceConnection;
+    bool strictScanUnconfirmed;
     bool running,closing,scanning,stopping;
     double? clock;
     uint? selected;
@@ -372,13 +375,16 @@ public partial class OsuPane:UserControl {
     }
     Task Disconnect(){
         var c=client;client=null;
+        var link=deviceConnection;deviceConnection=null;
         if(c!=null)ClearHighPower();
-        return c==null?retireTask:retireTask=Retire(c,retireTask);
+        return c==null?retireTask:retireTask=Retire(c,link,retireTask);
     }
-    async Task Retire(ButtplugClient c,Task previous){
+    async Task Retire(ButtplugClient c,DeviceBackend.DeviceBackendConnection? link,Task previous){
         await previous;
-        try{await c.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));}
-        catch{retiredUnverified=true;}
+        try{
+            if(link==null)await c.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+            else if(!await link.RetireAfterDrainAsync(!outputUnconfirmed&&!strictScanUnconfirmed))retiredUnverified=true;
+        }catch{retiredUnverified=true;}
     }
     bool ConnectedToSelection(){
         try{
@@ -424,23 +430,29 @@ public partial class OsuPane:UserControl {
             c.ServerDisconnect+=(_,_)=>OnLost(c);
             c.PingTimeout+=(_,_)=>OnLost(c);
             c.DeviceRemoved+=(_,args)=>OnLost(c,args.Device);
-            await c.ConnectAsync(new ButtplugWebsocketConnector(new Uri("ws://127.0.0.1:12345"))).WaitAsync(TimeSpan.FromSeconds(6),token);
+            strictScanUnconfirmed=false;
+            var link=deviceConnection=await DeviceBackend.Shared.ConnectForFindAsync(c,token);
+            link.OwnershipLost+=()=>OnLost(c);
+            if(!link.IsSafe)throw new DeviceBackendException("Подключение встроенного Intiface потеряно.");
             if(!c.Devices.Any()&&!closing){
                 Note.Text="Поиск устройств…";
                 try{
                     await c.StartScanningAsync().WaitAsync(TimeSpan.FromSeconds(4),token);
                     for(int i=0;i<60&&!closing&&!c.Devices.Any();i++)await Task.Delay(150,token);
                 }finally{
-                    try{await c.StopScanningAsync().WaitAsync(TimeSpan.FromSeconds(2));}catch{}
+                    using var stopScan=new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    try{await c.StopScanningAsync(stopScan.Token).WaitAsync(stopScan.Token);}
+                    catch{if(link.IsEmbedded)strictScanUnconfirmed=true;}
                 }
             }
             if(closing)return;
-            if(!c.Connected)throw new IOException();
+            if(strictScanUnconfirmed||!link.IsSafe||!c.Connected)throw new DeviceBackendException("Поиск устройства не удалось безопасно завершить.");
             foreach(var d in c.Devices.Where(d=>d.HasOutput(Buttplug.Core.Messages.OutputType.Vibrate)))
                 Devices.Items.Add(new System.Windows.Controls.ComboBoxItem{Content=$"{d.Name}  ·  #{d.Index}",Tag=d});
             if(Devices.Items.Count==1)Devices.SelectedIndex=0;
-            Note.Text=Devices.Items.Count==0?"Нет устройств с вибрацией. Проверь Bluetooth и вкладку Devices.":"Intiface подключён. Проверь выбранное устройство.";
-        }catch{Note.Text="Нет связи. Проверь Start Engine и порт 12345.";await Disconnect();}
+            Note.Text=Devices.Items.Count==0?"Нет устройств с вибрацией. Проверь Bluetooth.":"Intiface подключён. Проверь выбранное устройство.";
+        }catch(DeviceBackendException ex){Note.Text=ex.Message;await Disconnect();}
+        catch{Note.Text="Нет подтверждённой связи с Intiface.";await Disconnect();}
         finally{
             scanning=false;
             if(retiredUnverified)Note.Text="Не удалось завершить прежнее подключение. Перезапусти PulseDeck.";
@@ -466,7 +478,7 @@ public partial class OsuPane:UserControl {
             var item=Devices.SelectedItem as System.Windows.Controls.ComboBoxItem;
             var c=client;
             var d=c?.Devices.FirstOrDefault(x=>ReferenceEquals(x,item?.Tag));
-            if(d==null||c?.Connected!=true){Note.Text="Нажми «Найти» и выбери устройство.";return;}
+            if(d==null||c?.Connected!=true||deviceConnection?.IsSafe==false){Note.Text="Нажми «Найти» и выбери устройство.";return;}
             if(PlaybackSource.SelectedIndex is <0 or >3){
                 Note.Text="Выбери источник для вибрации.";return;
             }
@@ -477,7 +489,7 @@ public partial class OsuPane:UserControl {
             bool highPowerAtArm=highPowerAllowed&&HighPower.IsChecked==true;
             send=async x=>{
                 if(!ReferenceEquals(c,client)||!ReferenceEquals(d,activeDevice)||!ConnectedToSelection()
-                    ||(x>0&&(!running||closing||stopping||wasPaused||Dry.IsChecked==true||
+                    ||(x>0&&(deviceConnection?.IsSafe==false||!running||closing||stopping||wasPaused||Dry.IsChecked==true||
                         generation!=armEpoch||!activePlaySeen||!OsuJudgements.SupportsMotor(motorMode)||
                         authorizedPlayback==null||currentPlayback!=authorizedPlayback||
                         Environment.TickCount64-activeOsuFrame>=650||!OsuPolling.IsFresh(telemetryReceipt)||
@@ -687,7 +699,7 @@ public partial class OsuPane:UserControl {
         int m=OsuJudgements.ReadMode(p);
         bool playing=ready&&state==2;
         ObserveRuleset(playing,m);
-        if(running && selected!=null && !ConnectedToSelection())FaultDevice();
+        if(running && selected!=null && (deviceConnection?.IsSafe==false||!ConnectedToSelection()))FaultDevice();
         bool diagnostic=OsuJudgements.DiagnosticMode(m);
         if(!playing || !OsuJudgements.TryRead(p,out _,out int hits,out int miss)){
             ResetTracking();
