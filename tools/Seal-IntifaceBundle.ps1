@@ -1,4 +1,4 @@
-я╗┐#requires -Version 7.2
+#requires -Version 7.2
 <#
 .SYNOPSIS
   Seal the reviewed authenticated Intiface Windows x64 build for package CI.

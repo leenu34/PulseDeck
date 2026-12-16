@@ -1,7 +1,7 @@
 name: Alpha 9 pinned engine notice seal
 on:
   push:
-    branches: [check/alpha9-notice-seal]
+    branches: [check/alpha9-notice-seal2]
 permissions:
   contents: read
 jobs:
@@ -30,6 +30,12 @@ jobs:
           if ($LASTEXITCODE -or $identity -notcontains 'commit-hash: d080e7dff1b0fc54541545252818f8cccf995d05') { throw 'Unexpected Rust compiler' }
           $root = (rustc "+$toolchain" --print sysroot).Trim()
           if ($LASTEXITCODE -or !$root) { throw 'Rust sysroot unavailable' }
+          $docRoot = Join-Path $root 'share/doc/rust'
+          $paths = @(Get-ChildItem -LiteralPath $docRoot -Recurse -File -Filter 'COPYRIGHT-library.html' -ErrorAction SilentlyContinue)
+          if ($paths.Count -eq 0) {
+            rustup component add rust-docs --toolchain $toolchain
+            if ($LASTEXITCODE) { throw 'Exact Rust docs component unavailable' }
+          }
           $notices = @(Get-ChildItem -LiteralPath (Join-Path $root 'share/doc/rust') -Recurse -File -Filter 'COPYRIGHT-library.html')
           $valid = @($notices | Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash -ceq (Get-IntifacePins).StdlibCopyrightSha256 })
           if ($valid.Count -lt 1) { throw 'No exact Rust std copyright notice available' }

@@ -1,4 +1,4 @@
-я╗┐# Windows GitHub-hosted CI only. No downloads, process launch, or runtime trust decisions.
+# Windows GitHub-hosted CI only. No downloads, process launch, or runtime trust decisions.
 Set-StrictMode -Version Latest
 
 function Assert-IntifaceHostedCI {
