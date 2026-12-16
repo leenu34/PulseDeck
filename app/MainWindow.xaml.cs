@@ -265,7 +265,7 @@ public partial class MainWindow : Window
         GameInfo.Text=cs?"Настройка GSI внутри профиля":osuOn?"osu! открыта · используй lazer":"Открой игру обычным способом";
         ShowEngineStatus(central);
         dashboardAction=busy||legacy||processCheckFailed||blockedUntilRestart||selected==null?DashboardAction.None:
-            !ready?DashboardAction.ShowTosuHelp:!central&&CanChooseGlobalDevice()?DashboardAction.ChooseDevice:DashboardAction.OpenProfile;
+            !ready?DashboardAction.ShowTosuHelp:CanChooseGlobalDevice()?DashboardAction.ChooseDevice:DashboardAction.OpenProfile;
         ActionNote.Text=blockedUntilRestart?"Профили заблокированы до перезапуска PulseDeck. Проверь, что устройство остановилось.":
             processCheckFailed?"Не удалось проверить открытые приложения. Повтори запуск.":
             legacy?"Закрой отдельный LazerLink перед запуском встроенного профиля.":

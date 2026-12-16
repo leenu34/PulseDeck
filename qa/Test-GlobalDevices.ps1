@@ -253,6 +253,26 @@ internal static class GlobalDevicesHostedFixture
         Check(!generic.CanVibrate && !DeviceBackend.SupportsVibration("", true) &&
             !DeviceBackend.SupportsVibration("Any vendor alias", false),
             "unidentified or non-vibrating rows must remain listing-only");
+        var centralInventory = new ScanTransport { Rows = [normalized[2]] };
+        var alreadyConnected = await DeviceBackend.RunCatalogDiscoveryAsync(centralInventory, true,
+            TimeSpan.FromMilliseconds(25), CancellationToken.None);
+        Check(alreadyConnected is { Completed:true, StopConfirmed:true } &&
+            alreadyConnected.Devices.Single().DisplayName == "Lovense Nora 2" &&
+            centralInventory.Calls.SequenceEqual(["snapshot"]),
+            "global Central catalog reuses a currently connected Nora without starting or stopping a scan");
+        var centralNoVibration = new ScanTransport { Rows = [generic] };
+        var discovery = await DeviceBackend.RunCatalogDiscoveryAsync(centralNoVibration, true,
+            TimeSpan.FromMilliseconds(25), CancellationToken.None);
+        Check(discovery is { Completed:true, StopConfirmed:true } && !discovery.Devices.Any(d=>d.CanVibrate) &&
+            centralNoVibration.Calls.SequenceEqual(["snapshot", "start", "stop", "snapshot"]),
+            "non-vibrating Central inventory starts a bounded scan but grants no motor eligibility");
+        var embedded = new ScanTransport { Rows = [normalized[2]] };
+        var embeddedDiscovery = await DeviceBackend.RunCatalogDiscoveryAsync(embedded, false,
+            TimeSpan.FromMilliseconds(25), CancellationToken.None);
+        Check(embeddedDiscovery is { Completed:true, StopConfirmed:true } &&
+            embedded.Calls.SequenceEqual(["start", "stop", "snapshot"]),
+            "embedded discovery still requires a fully verified scan");
+
         var scan = new ScanTransport { Rows = normalized };
         var first = await DeviceBackend.RunScanAsync(scan, TimeSpan.FromMilliseconds(25), CancellationToken.None);
         Check(first is { Completed:true, StopConfirmed:true } && first.Devices.SequenceEqual(normalized) &&

@@ -163,6 +163,22 @@ internal sealed class DeviceBackend
             reportsVibrate?"Модель не подтверждена · только список":"Нет поддерживаемой вибрации · только список");
     }
 
+    // Reuse a verified Central connection's live inventory without restarting
+    // someone else's scan. Never use a cached row or a generic non-Vibrate model.
+    internal static async Task<DeviceScanAttempt> RunCatalogDiscoveryAsync(IGlobalDeviceScan transport,
+        bool reuseInventory,TimeSpan scanWindow,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(reuseInventory&&transport.IsSafe)
+        {
+            var inventory=Array.AsReadOnly(transport.Snapshot().ToArray());
+            token.ThrowIfCancellationRequested();
+            if(transport.IsSafe&&inventory.Any(d=>d.CanVibrate))
+                return new(true,true,inventory);
+        }
+        return await RunScanAsync(transport,scanWindow,token).ConfigureAwait(false);
+    }
+
     internal static async Task<DeviceScanAttempt> RunScanAsync(IGlobalDeviceScan transport,TimeSpan scanWindow,
         CancellationToken token)
     {
@@ -215,7 +231,7 @@ internal sealed class DeviceBackend
 
         public bool IsSafe
         {
-            get{try{return Link.IsEmbedded && Link.IsSafe && Sdk.Connected;}catch{return false;}}
+            get{try{return Link.IsSafe && Sdk.Connected;}catch{return false;}}
         }
         public Task StartAsync(CancellationToken token)=>Sdk.StartScanningAsync(token);
         public Task StopAsync(CancellationToken token)=>Sdk.StopScanningAsync(token);
@@ -248,7 +264,7 @@ internal sealed class DeviceBackend
 
     internal async Task<DeviceScanResult> ScanDevicesAsync(CancellationToken token)
     {
-        // Only the explicit global scan command enters here; never delegate this action to Central.
+        // Explicit scan only. Use the same verified loopback Central connection as profile discovery, or the pinned embedded engine.
         token.ThrowIfCancellationRequested();
         if(!BuiltInPackaged)return EmptyScan("Эта сборка без проверенного встроенного Intiface. Общий поиск недоступен.");
         if(!await globalGate.WaitAsync(0,token).ConfigureAwait(false))return EmptyScan("Поиск уже выполняется.");
@@ -267,7 +283,7 @@ internal sealed class DeviceBackend
                     return EmptyScan("Intiface уже занят игровым профилем или предыдущим подключением. Закрой профиль перед поиском.");
                 var sdk=new ButtplugClient("PulseDeck Devices");
                 try{
-                    var link=await ConnectCoreAsync(sdk,enableRadio:true,requireEmbedded:true,token).ConfigureAwait(false);
+                    var link=await ConnectCoreAsync(sdk,enableRadio:true,requireEmbedded:false,token).ConfigureAwait(false);
                     session=new GlobalSession(this,sdk,link);
                     Volatile.Write(ref global,session);
                 }catch(DeviceBackendException ex){
@@ -281,8 +297,8 @@ internal sealed class DeviceBackend
 
             session.ClearInventory();
             session.ScanStopped=false;
-            Publish("Сканирую Bluetooth…");
-            var result=await RunScanAsync(session,TimeSpan.FromSeconds(12),token).ConfigureAwait(false);
+            Publish(session.Link.IsEmbedded?"Сканирую Bluetooth…":"Ищу через Intiface Central…");
+            var result=await RunCatalogDiscoveryAsync(session,reuseInventory:!session.Link.IsEmbedded,TimeSpan.FromSeconds(12),token).ConfigureAwait(false);
             session.ScanStopped=result.StopConfirmed;
             if(!result.Completed || token.IsCancellationRequested || !session.IsSafe || LegacyGuard.IsBlocked()){
                 var stopped=await RetireGlobalCoreAsync(session).ConfigureAwait(false);
@@ -325,7 +341,7 @@ internal sealed class DeviceBackend
             s.Detach();
             s.ClearInventory();
             Volatile.Write(ref global,null);
-            Publish("Подключён встроенный Intiface");
+            Publish(s.Link.IsEmbedded?"Подключён встроенный Intiface":"Подключён Intiface Central");
             return new(s.Sdk,s.Link,preferred);
         }finally{globalGate.Release();}
     }

@@ -123,7 +123,7 @@ public partial class MainWindow
         string scanHelp=devicePanel?.ScanEnabled!=true?ScanNeedsEmbedded:
             closed?"PulseDeck закрывается.":deviceScanBusy?"Поиск уже выполняется.":
             busy?"Подожди завершения текущего действия PulseDeck.":
-            "Найти устройства через встроенный Intiface, не включая вибрацию.";
+            "Найти устройства через Intiface Central, если он открыт, или встроенный Bluetooth. Вибрация не включается.";
         ScanDevicesButton.ToolTip=scanHelp;
         System.Windows.Automation.AutomationProperties.SetHelpText(ScanDevicesButton,scanHelp);
         OpenProfileWithoutDevice.IsEnabled=deviceCatalogRoute.HasValue&&!deviceScanBusy&&!busy&&!closed;
@@ -150,7 +150,7 @@ public partial class MainWindow
         using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(26));
         deviceScanCancellation=cancel;
         SetDeviceRows(Array.Empty<DeviceBackend.DeviceCatalogItem>());
-        DevicePanelStatus.Text="Сканирую через встроенный Intiface…";
+        DevicePanelStatus.Text="Ищу устройства Intiface…";
         try
         {
             var result=await devicePanel.ScanAsync(cancel.Token);
