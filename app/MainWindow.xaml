@@ -351,7 +351,10 @@
     </StackPanel>
    </Border>
    <Border Grid.Column="2" BorderBrush="#303239" BorderThickness="1" Background="#15161B" CornerRadius="16" Padding="14">
-    <ContentControl x:Name="ProfileView" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+    <ScrollViewer x:Name="ProfileScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  Focusable="False" CanContentScroll="False">
+     <ContentControl x:Name="ProfileView" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+    </ScrollViewer>
    </Border>
   </Grid>
  </Grid>

@@ -9,6 +9,16 @@ namespace PulseDeck.CsProfile;
 
 public partial class CsPane
 {
+    // At the normal shell width, put setup and reaction side by side. A
+    // narrower window stacks them in the shell's single shared viewport.
+    private void FitSettingsColumns(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is not WrapPanel panel || !e.WidthChanged || e.NewSize.Width <= 0) return;
+        double width = e.NewSize.Width;
+        double card = Math.Floor(width >= 630 ? width / 2 : width);
+        if (card > 0) panel.ItemWidth = card;
+    }
+
     private const int MinDamagePulseMs = 40, MaxDamagePulseMs = 500;
     public static double DamagePulseSliderMaximum => MaxDamagePulseMs;
 

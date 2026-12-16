@@ -9,6 +9,16 @@ namespace PulseDeck.OsuProfile;
 
 public partial class OsuPane
 {
+    // At the normal shell width, put setup and reaction side by side. A
+    // narrower window stacks them in the shell's single shared viewport.
+    private void FitSettingsColumns(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is not WrapPanel panel || !e.WidthChanged || e.NewSize.Width <= 0) return;
+        double width = e.NewSize.Width;
+        double card = Math.Floor(width >= 630 ? width / 2 : width);
+        if (card > 0) panel.ItemWidth = card;
+    }
+
     // Do not store an active mode, a selected device or connection credentials.
     private readonly DispatcherTimer uiRefresh = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly DispatcherTimer uiSave = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(550) };

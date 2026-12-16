@@ -59,9 +59,9 @@
       <Setter Property="Background" Value="#1D1E2E"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="BorderBrush" Value="#303145"/>
-      <Setter Property="Padding" Value="17,13"/>
+      <Setter Property="Padding" Value="13,9"/>
       <Setter Property="CornerRadius" Value="13"/>
-      <Setter Property="Margin" Value="0,0,0,10"/>
+      <Setter Property="Margin" Value="0,0,0,8"/>
     </Style>
     <Style x:Key="hint" TargetType="TextBlock">
       <Setter Property="Foreground" Value="#C1C4D9"/>
@@ -203,13 +203,14 @@
     </Style>
   </UserControl.Resources>
 
-  <DockPanel LastChildFill="True" Background="#10111B">
-    <Border DockPanel.Dock="Bottom" Background="#191A29" BorderBrush="#34364B" BorderThickness="0,1,0,0" Padding="16,10">
+  <DockPanel LastChildFill="True">
+    <Border DockPanel.Dock="Bottom" Background="#191A29" BorderBrush="#34364B" BorderThickness="1" CornerRadius="10"
+            Padding="10,7" Margin="3,7,3,0">
       <StackPanel>
         <DockPanel>
-          <Button x:Name="StopBtn" DockPanel.Dock="Right" Width="148" Margin="10,0,0,0"
-                  Click="Halt" IsEnabled="False" Content="Стоп  ·  Esc" Background="#B43657"
-                  ToolTip="Esc работает, пока активен профиль osu! в PulseDeck."/>
+          <!-- Legacy preview namescope only. The shell owns the only visible stop. -->
+          <Button x:Name="StopBtn" Visibility="Collapsed" Focusable="False" IsTabStop="False"
+                  IsHitTestVisible="False" IsEnabled="False"/>
           <Button Height="42" x:Name="StartBtn" FontSize="15" Background="#FF85C4" Foreground="#251628"
                   Content="Начать проверку" Click="StartRun"/>
         </DockPanel>
@@ -217,17 +218,7 @@
                    Text="Запусти osu!lazer отдельно. Проверка не включает устройство."/>
       </StackPanel>
     </Border>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel Margin="16,12,16,10">
-        <DockPanel Margin="0,0,0,12">
-          <StackPanel Orientation="Horizontal">
-            <Border Width="38" Height="38" CornerRadius="12" Background="#FF85C4">
-              <Path Stroke="#301B37" StrokeThickness="3.1" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center" HorizontalAlignment="Center"
-                    Data="M0,8 L5,8 9,0 13,18 18,5 20,8 24,8"/>
-            </Border>
-            <TextBlock Margin="11,0,0,0" FontSize="26" VerticalAlignment="Center" FontWeight="Bold">osu!<Run Foreground="#FF91CB">lazer</Run></TextBlock>
-          </StackPanel>
-        </DockPanel>
+    <StackPanel Margin="3,0">
 
         <Border Style="{StaticResource panel}" Padding="0" BorderBrush="#4B405F" CornerRadius="16">
           <Border.Background>
@@ -238,9 +229,9 @@
               <GradientStop Color="#293A58" Offset="1"/>
             </LinearGradientBrush>
           </Border.Background>
-          <Grid MinHeight="130">
+          <Grid MinHeight="106">
             <!-- Decorative vector waveform. It is not a trace of the device. -->
-            <Viewbox Width="281" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,1,4" IsHitTestVisible="False">
+            <Viewbox Width="245" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,1,4" IsHitTestVisible="False">
               <Canvas Width="322" Height="128">
                 <Path StrokeThickness="1.25" Data="
                   M0,80 C92,110 95,5 155,75 S210,105 240,54 S288,16 322,41
@@ -270,7 +261,7 @@
                 </Path>
               </Canvas>
             </Viewbox>
-            <StackPanel Margin="18,13,18,14">
+            <StackPanel Margin="14,8,14,9">
               <DockPanel>
                 <Border DockPanel.Dock="Right" Margin="10,0,0,0" VerticalAlignment="Center"
                         Background="#EC222237" BorderThickness="1" BorderBrush="#565375" Padding="10,3" CornerRadius="13">
@@ -281,7 +272,7 @@
                 <TextBlock x:Name="Status" VerticalAlignment="Center" Foreground="#C3C9EA" FontSize="16"
                            FontWeight="SemiBold" TextWrapping="Wrap" Text="Профиль osu!lazer"/>
               </DockPanel>
-              <Grid Margin="0,11,0,0">
+              <Grid Margin="0,5,0,0">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="3*"/>
                   <ColumnDefinition Width="3*"/>
@@ -304,10 +295,12 @@
           </Grid>
         </Border>
 
-        <Border Style="{StaticResource panel}">
-          <StackPanel>
-            <DockPanel>
-              <TextBlock x:Name="IntifaceState" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
+        <WrapPanel ItemWidth="320" Margin="-5,0" SizeChanged="FitSettingsColumns">
+          <StackPanel Margin="5,0">
+            <Border Style="{StaticResource panel}">
+              <StackPanel>
+                <DockPanel>
+                  <TextBlock x:Name="IntifaceState" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
                          Text="Intiface не подключён" TextWrapping="Wrap" Foreground="#E1E3F1"/>
             </DockPanel>
             <DockPanel Margin="0,8,0,0">
@@ -332,15 +325,16 @@
             </DockPanel>
             <TextBlock x:Name="Note" Margin="0,6,0,0" Style="{StaticResource hint}"
                        Text="Включи Start Engine в Intiface и нажми «Найти»."/>
+              </StackPanel>
+            </Border>
           </StackPanel>
-        </Border>
-
-        <Border Style="{StaticResource panel}">
-          <StackPanel>
-            <DockPanel>
-              <TextBlock x:Name="OutputState" DockPanel.Dock="Right" VerticalAlignment="Center" Style="{StaticResource hint}"
-                         Text="Не запущено"/>
-              <TextBlock FontWeight="SemiBold" FontSize="16">Реакция на игру</TextBlock>
+          <StackPanel Margin="5,0">
+            <Border Style="{StaticResource panel}">
+              <StackPanel>
+                <DockPanel>
+                  <TextBlock x:Name="OutputState" DockPanel.Dock="Right" VerticalAlignment="Center" Style="{StaticResource hint}"
+                             Text="Не запущено"/>
+                  <TextBlock FontWeight="SemiBold" FontSize="16">Реакция на игру</TextBlock>
             </DockPanel>
             <UniformGrid Columns="3" Margin="-2,6,-2,9">
               <RadioButton x:Name="Dry" IsChecked="True">Без вибрации</RadioButton>
@@ -376,8 +370,10 @@
                     IsSnapToTickEnabled="True" Margin="0,3,0,0" AutomationProperties.Name="Длительность, миллисекунды"/>
             <TextBlock x:Name="SettingsHint" Style="{StaticResource hint}" FontSize="12" Margin="0,6,0,0"
                        Text="Старт не выше 20 %. Разрешение на 100 % не сохраняется."/>
+              </StackPanel>
+            </Border>
           </StackPanel>
-        </Border>
+        </WrapPanel>
         <Expander x:Name="Diagnostics" Header="Диагностика" Foreground="#D6D8EE" HorizontalContentAlignment="Stretch">
           <Border Style="{StaticResource panel}" Margin="0,7,0,0">
             <StackPanel>
@@ -391,8 +387,7 @@
             </StackPanel>
           </Border>
         </Expander>
-      </StackPanel>
-    </ScrollViewer>
+    </StackPanel>
   </DockPanel>
 </UserControl>
 
