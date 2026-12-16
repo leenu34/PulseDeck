@@ -124,6 +124,10 @@ internal sealed class OsuTosuRuntime : IDisposable
         };
         // pkg/native extraction also belongs outside the signed folder and stays on the installation volume.
         setup.Environment["TEMP"]=setup.Environment["TMP"]=Path.Combine(path,"temp");
+        // Pinned v4.27.0 otherwise queries latest releases even when ENABLE_AUTOUPDATE=false.
+        // This child-only startup branch still initializes the same server and osu! watchers.
+        // It is not a network sandbox: the upstream reader may still fetch missing game offsets.
+        setup.Environment["NODE_ENV"]="development";
         foreach(string name in new[]{"NODE_OPTIONS","NODE_PATH","PKG_EXECPATH","NODE_EXTRA_CA_CERTS","NODE_DEBUG","DOTENV_CONFIG_PATH"})
             setup.Environment.Remove(name);
         try{
