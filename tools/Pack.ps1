@@ -1,4 +1,4 @@
-﻿#requires -Version 7.2
+#requires -Version 7.2
 <#
 .SYNOPSIS
   Build and smoke-test PulseDeck offline for Windows x64.
@@ -114,6 +114,7 @@ if ($VerifyOnly) { return }
 # Deliberate source allow-list; local settings and existing binaries stay out.
 $files = @(
     'app\App.xaml','app\App.xaml.cs','app\MainWindow.xaml','app\MainWindow.xaml.cs',
+    'app\MainWindow.Devices.cs','app\DevicePanelController.cs',
     'app\PulseDeck.csproj',
     'app\CsProfile\CsGsi.cs',
     'app\CsProfile\CsPane.Ui.cs',
@@ -163,7 +164,7 @@ if ($WithEmbeddedSource) {
         'engine\embedded\client-auth\src\PulseDeck.EmbeddedClient.csproj'
     )
 }
-$viewsToCheck = @('osu','cs2','help','osu-pane','cs2-pane','switch')
+$viewsToCheck = @('osu','cs2','help','osu-pane','cs2-pane','switch','devices')
 if ($WithOtaSource) { $viewsToCheck += 'updates' }
 $listing = foreach ($file in $files) {
     $parent = Get-Item -LiteralPath (Split-Path -Parent "$repo\$file") -Force

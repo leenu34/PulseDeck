@@ -42,10 +42,11 @@ public partial class MainWindow : Window
     // and safe real restart still need verification.
     public MainWindow(bool check, string choice) : this(check, choice, null) { }
 
-    internal MainWindow(bool check, string choice, IRestartTransport? transport)
+    internal MainWindow(bool check, string choice, IRestartTransport? transport, IDevicePanelController? catalog=null)
     {
         preview = check;
         updateTransport = check ? null : transport;
+        devicePanel=catalog??(check?null:new ProductDevicePanelController());
         InitializeComponent();
         BuildCards();
         if (!check)
@@ -66,6 +67,7 @@ public partial class MainWindow : Window
         Refresh();
         if (choice=="help") ShowHelp(true);
         if (choice=="updates") ShowUpdates(true);
+        if (choice=="devices") ShowDevices(true);
     }
 
     static TextBlock Text(string text,double size, Brush? foreground=null, bool bold=false)
@@ -195,7 +197,7 @@ public partial class MainWindow : Window
                 var osuGame=Find("osu!",pid);var csGame=Find("cs2",pid);
                 legacy=LegacyIsOpen(); central=Find("intiface_central",0).Open;
                 osuOn=osuGame.Open;csOn=csGame.Open;
-                if(AutoPick.IsChecked==true&&!busy&&Overlay.Visibility!=Visibility.Visible&&UpdateOverlay.Visibility!=Visibility.Visible)
+                if(AutoPick.IsChecked==true&&!busy&&Overlay.Visibility!=Visibility.Visible&&UpdateOverlay.Visibility!=Visibility.Visible&&DevicesOverlay.Visibility!=Visibility.Visible)
                 {
                     var game=osuGame.Focused?"osu":csGame.Focused?"cs2":null;
                     if(game!=null && cards.TryGetValue(game,out var card) && card.Card.IsChecked!=true)
@@ -269,7 +271,8 @@ public partial class MainWindow : Window
     void KeyPressed(object sender, KeyEventArgs e)
     {
         if(e.Key!=Key.Escape)return;
-        if(UpdateOverlay.Visibility==Visibility.Visible){ShowUpdates(false);e.Handled=true;}
+        if(DevicesOverlay.Visibility==Visibility.Visible){ShowDevices(false);e.Handled=true;}
+        else if(UpdateOverlay.Visibility==Visibility.Visible){ShowUpdates(false);e.Handled=true;}
         else if(Overlay.Visibility==Visibility.Visible){ShowHelp(false);e.Handled=true;}
         else if(LiveShell.Visibility==Visibility.Visible&&!busy){e.Handled=true;_ = Disarm();}
     }
@@ -281,14 +284,14 @@ public partial class MainWindow : Window
     }
     void OpenHelp(object sender,RoutedEventArgs e)
     {
-        if(UpdateOverlay.Visibility!=Visibility.Visible)ShowHelp(true);
+        if(UpdateOverlay.Visibility!=Visibility.Visible&&DevicesOverlay.Visibility!=Visibility.Visible)ShowHelp(true);
     }
     void ShowUpdates(bool show)
     {
         // This build intentionally has no update runner or production trust anchor.
         // Never offer a handoff while a profile is mounted or still closing.
         if(show&&(busy||closed||session.Active!=null||session.View!=null||
-            Overlay.Visibility==Visibility.Visible||LiveShell.Visibility==Visibility.Visible))return;
+            Overlay.Visibility==Visibility.Visible||DevicesOverlay.Visibility==Visibility.Visible||LiveShell.Visibility==Visibility.Visible))return;
         if(!show&&UpdateOverlay.Visibility!=Visibility.Visible)return;
         if(!show&&updateRunning)
         {
@@ -386,7 +389,7 @@ public partial class MainWindow : Window
         public async Task<bool> DrainProfileAsync(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            return owner.IsIdleForUpdate()&&await owner.session.StopAsync()&&owner.IsIdleForUpdate();
+            return owner.IsIdleForUpdate()&&await owner.session.StopAsync()&&await owner.ReleaseDeviceCatalogAsync()&&owner.IsIdleForUpdate();
         }
         public Task<bool> ReleaseAndRequestOwnShutdownAsync(IPreparedRestartWaiter waiter,CancellationToken token)
         {
@@ -451,7 +454,7 @@ public partial class MainWindow : Window
 
     async void RunProfile(object sender,RoutedEventArgs e)
     {
-        if(preview||busy||closed||selected==null||updateRunning||UpdateOverlay.Visibility==Visibility.Visible)return;
+        if(preview||busy||closed||selected==null||updateRunning||deviceScanBusy||UpdateOverlay.Visibility==Visibility.Visible||DevicesOverlay.Visibility==Visibility.Visible)return;
         var id=selected.GameId;
         Refresh();
         if(!Start.IsEnabled)return;
@@ -464,6 +467,8 @@ public partial class MainWindow : Window
             if(!await session.SelectAsync(id,false))
             {Notify("Не удалось открыть встроенный профиль. "+session.Fault);return;}
             Mount();
+            // The profile can claim the shared catalog; stale dashboard rows cannot re-select it.
+            SetDeviceRows(Array.Empty<DeviceBackend.DeviceCatalogItem>());
             ProfileNote.Text="Подготавливаю профиль…";
             if(!await session.ActivateAsync())
             {
@@ -533,27 +538,38 @@ public partial class MainWindow : Window
             updateCancellation?.Cancel();
             return;
         }
-        if(allowClose||closed||!busy&&session.View==null)return;
+        if(allowClose||closed)return;
+        if(deviceScanBusy)
+        {
+            e.Cancel=true;
+            deviceWindowClosePending=true;
+            deviceScanCancellation?.Cancel();
+            return;
+        }
+        if(!busy&&session.View==null&&!deviceCatalogTouched)return;
         e.Cancel=true;
         if(busy)return;
         busy=true;LiveState();
         try
         {
             ProfileNote.Text="Закрываю профиль…";
-            if(await session.StopAsync())
+            if(await session.StopAsync()&&await ReleaseDeviceCatalogAsync())
             {
                 allowClose=true;
                 _=Dispatcher.BeginInvoke(new Action(Close));
             }
-            else ProfileNote.Text="Не удалось подтвердить остановку. Для безопасности отключи устройство физически.";
+            else ReportCloseFailure("Не удалось подтвердить остановку. Для безопасности отключи устройство физически.");
         }
-        catch {ProfileNote.Text="Не удалось остановить профиль. Проверь устройство.";}
-        finally {busy=false;if(!closed)LiveState();}
+        catch {ReportCloseFailure("Не удалось безопасно остановить подключение. Проверь устройство.");}
+        finally {busy=false;if(!closed){LiveState();RefreshDevicePanel();}}
     }
 
     internal async Task PreparePreviewAsync(string choice)
     {
         if(!preview)throw new InvalidOperationException();
+        if(choice=="devices"&&(DevicesOverlay.Visibility!=Visibility.Visible||ScanDevicesButton.IsEnabled||
+            SelectDeviceButton.IsEnabled||DeviceList.Items.Count!=0||Home.IsEnabled||session.Active!=null||session.View!=null))
+            throw new InvalidOperationException("Device preview must be inert.");
         if(choice=="updates"&&(UpdateOverlay.Visibility!=Visibility.Visible||UpdateAction.IsEnabled||
             Dashboard.Visibility!=Visibility.Visible||Home.IsEnabled||session.Active!=null||session.View!=null||
             Application.Current.Windows.Count!=1))
@@ -582,5 +598,5 @@ public partial class MainWindow : Window
     }
 
     int VisibleProfileCount()=>ProfileView.Content is FrameworkElement&&LiveShell.Visibility==Visibility.Visible?1:0;
-    internal Task<bool> FinishPreviewAsync()=>session.StopAsync();
+    internal async Task<bool> FinishPreviewAsync()=>await session.StopAsync()&&await ReleaseDeviceCatalogAsync();
 }

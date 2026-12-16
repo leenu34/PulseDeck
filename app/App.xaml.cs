@@ -56,7 +56,7 @@ public partial class App : Application
             if(args.Length is not (2 or 3)||args[0]!="--check"||
                 !Path.IsPathFullyQualified(args[1])||args[1].StartsWith(@"\\")||
                 !string.Equals(Path.GetExtension(args[1]),".png",StringComparison.OrdinalIgnoreCase)||
-                (args.Length==3&&args[2] is not ("osu" or "cs2" or "help" or "updates" or "osu-pane" or "cs2-pane" or "switch")))
+                (args.Length==3&&args[2] is not ("osu" or "cs2" or "help" or "updates" or "devices" or "osu-pane" or "cs2-pane" or "switch")))
             {Shutdown(2);return;}
             try
             {

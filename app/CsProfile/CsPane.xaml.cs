@@ -68,6 +68,7 @@ public partial class CsPane:UserControl {
         activated=true;
         UiLoaded(this,new RoutedEventArgs());
         StartListener();
+        if(DeviceBackend.Shared.TakeGlobalDevice(requireSelection:true) is { } handoff)AdoptGlobalDevice(handoff);
         return Task.CompletedTask;
     }
 
@@ -308,6 +309,38 @@ public partial class CsPane:UserControl {
             LockControls();
         });
     }
+
+    void TrackDeviceClient(ButtplugClient c){
+        client=c;
+        c.ServerDisconnect+=(_,_)=>OnLost(c);
+        c.PingTimeout+=(_,_)=>OnLost(c);
+        c.DeviceRemoved+=(_,args)=>OnLost(c,args.Device);
+    }
+
+    void PopulateDeviceChoices(ButtplugClient c,object? preferred=null){
+        Devices.Items.Clear();
+        foreach(var d in c.Devices.Where(d=>DeviceBackend.SupportsVibration(d.Name,
+            d.HasOutput(Buttplug.Core.Messages.OutputType.Vibrate))))
+            Devices.Items.Add(new System.Windows.Controls.ComboBoxItem{Content=$"{d.Name}  ·  #{d.Index}",Tag=d});
+        if(preferred!=null)
+            Devices.SelectedItem=Devices.Items.OfType<System.Windows.Controls.ComboBoxItem>().FirstOrDefault(i=>ReferenceEquals(i.Tag,preferred));
+        else if(Devices.Items.Count==1)Devices.SelectedIndex=0;
+        Note.Text=Devices.Items.Count==0?"Нет устройств с подтверждённой вибрацией.":
+            Devices.SelectedItem==null?"Intiface подключён. Выбери устройство.":"Устройство выбрано. Вибрация ещё не включена.";
+    }
+
+    void AdoptGlobalDevice(DeviceBackend.DeviceHandoff handoff){
+        TrackDeviceClient(handoff.Sdk);
+        var link=deviceConnection=handoff.Connection;
+        link.OwnershipLost+=()=>OnLost(handoff.Sdk);
+        strictScanUnconfirmed=false;
+        if(!link.IsSafe || !handoff.Sdk.Connected){
+            OnLost(handoff.Sdk);return;
+        }
+        PopulateDeviceChoices(handoff.Sdk,handoff.PreferredDevice);
+        LockControls();
+    }
+
     void Find(object s,RoutedEventArgs e){
         if(selfCheck || setupBusy || outputUnconfirmed || disconnectFailed || gsi==null || scanning || running || stopping || closing || !scanTask.IsCompleted || Conflict())return;
         scanTask=FindCore();
@@ -317,10 +350,11 @@ public partial class CsPane:UserControl {
         scanning=true;LockControls();Devices.Items.Clear();Note.Text="Подключение к Intiface…";
         try{
             await Disconnect();if(closing || disconnectFailed)return;
-            var c=client=new ButtplugClient("LazerLink CS2");
-            c.ServerDisconnect+=(_,_)=>OnLost(c);
-            c.PingTimeout+=(_,_)=>OnLost(c);
-            c.DeviceRemoved+=(_,args)=>OnLost(c,args.Device);
+            if(DeviceBackend.Shared.TakeGlobalDevice(requireSelection:false) is { } handoff){
+                AdoptGlobalDevice(handoff);return;
+            }
+            var c=new ButtplugClient("LazerLink CS2");
+            TrackDeviceClient(c);
             strictScanUnconfirmed=false;
             var link=deviceConnection=await DeviceBackend.Shared.ConnectForFindAsync(c);
             link.OwnershipLost+=()=>OnLost(c);
@@ -339,10 +373,7 @@ public partial class CsPane:UserControl {
             }
             if(closing)return;
             if(strictScanUnconfirmed||!link.IsSafe||!c.Connected)throw new DeviceBackendException("Поиск устройства не удалось безопасно завершить.");
-            foreach(var d in c.Devices.Where(d=>d.HasOutput(Buttplug.Core.Messages.OutputType.Vibrate)))
-                Devices.Items.Add(new System.Windows.Controls.ComboBoxItem{Content=$"{d.Name}  ·  #{d.Index}",Tag=d});
-            if(Devices.Items.Count==1)Devices.SelectedIndex=0;
-            Note.Text=Devices.Items.Count==0?"Нет устройств с вибрацией. Проверь Bluetooth.":"Intiface подключён. Проверь выбранное устройство.";
+            PopulateDeviceChoices(c);
         }catch(DeviceBackendException ex){Note.Text=ex.Message;await Disconnect();}
         catch{Note.Text="Нет подтверждённой связи с Intiface.";await Disconnect();}
         finally{scanning=false;LockControls();}
@@ -357,7 +388,10 @@ public partial class CsPane:UserControl {
             var item=Devices.SelectedItem as System.Windows.Controls.ComboBoxItem;
             var c=client;
             var d=c?.Devices.FirstOrDefault(x=>ReferenceEquals(x,item?.Tag));
-            if(d==null||c?.Connected!=true||deviceConnection?.IsSafe==false){Note.Text="Нажми «Найти» и выбери устройство.";return;}
+            if(d==null||c?.Connected!=true||deviceConnection?.IsSafe==false||
+                !DeviceBackend.SupportsVibration(d.Name,d.HasOutput(Buttplug.Core.Messages.OutputType.Vibrate))){
+                Note.Text="Выбери подключённое устройство с подтверждённой вибрацией.";return;
+            }
             selected=d.Index;activeDevice=d;
             send=async x=>{
                 if(!ValidMotorCommand(x,allowHundred))throw new IOException("Недопустимая мощность для альфа-версии PulseDeck.");

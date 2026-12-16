@@ -118,6 +118,14 @@
         <TextBlock Text="Обновление" Margin="10,0,0,0"/>
        </StackPanel>
       </Button>
+      <Button x:Name="DeviceButton" DockPanel.Dock="Right" Height="38" Click="OpenDevices" Margin="0,0,10,0"
+              Padding="14,6" FontSize="14" Background="#1B1D22">
+       <StackPanel Orientation="Horizontal">
+        <Path Stroke="#86F4CC" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+          Data="M 2,8 A 6,6 0 0 1 14,8 M 2,8 V 14 H 5 V 8 H 2 M 14,8 V 14 H 11 V 8 H 14" VerticalAlignment="Center"/>
+        <TextBlock Text="Устройства" Margin="10,0,0,0"/>
+       </StackPanel>
+      </Button>
      </DockPanel>
     </Border>
     <Grid Grid.Row="1">
@@ -245,6 +253,76 @@
          AutomationProperties.HelpText="Обновление отключено, потому что доверенный источник и установка с откатом не настроены."
          Content="Скачать и перезапустить"/>
        <Button x:Name="DismissUpdates" Grid.Column="2" Height="42" Click="CloseUpdates" Content="К профилям"/>
+      </Grid>
+     </StackPanel>
+    </Border>
+   </Grid>
+   <Grid x:Name="DevicesOverlay" Background="#C40A0B0E" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+    <Border Width="656" CornerRadius="20" Padding="30,25" Background="#1A1C22"
+            BorderBrush="#393C44" BorderThickness="1" VerticalAlignment="Center">
+     <StackPanel>
+      <Grid>
+       <TextBlock Text="Устройства" FontSize="26" FontWeight="SemiBold"/>
+       <Border HorizontalAlignment="Right" VerticalAlignment="Center" CornerRadius="7" Background="#242F2D" Padding="9,5">
+        <TextBlock Text="BLUETOOTH · ЛОКАЛЬНО" Foreground="#A1EACE" FontSize="11" FontWeight="Bold"/>
+       </Border>
+      </Grid>
+      <TextBlock Margin="0,8,0,0" FontSize="14" Foreground="#B4BAC8" TextWrapping="Wrap" LineHeight="21"
+         Text="Поиск и выбор не включают вибрацию. Для запуска реакции понадобится отдельная команда в игровом профиле."/>
+      <TextBlock x:Name="DevicePanelStatus" Margin="0,17,0,0" FontSize="15" FontWeight="SemiBold"
+         Foreground="#E8EDF2" TextWrapping="Wrap" LineHeight="21" AutomationProperties.LiveSetting="Polite"/>
+      <Grid Margin="0,12,0,0" Height="172">
+       <ListBox x:Name="DeviceList" Background="#14161A" Foreground="#EDF2F5" BorderBrush="#3A3E47" BorderThickness="1"
+                SelectionMode="Single" SelectionChanged="DeviceSelectionChanged"
+                VirtualizingPanel.IsVirtualizing="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                AutomationProperties.Name="Найденные устройства">
+        <ListBox.ItemContainerStyle>
+         <Style TargetType="ListBoxItem">
+          <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+          <Setter Property="Padding" Value="11,6"/>
+          <Setter Property="Foreground" Value="#F6F7F9"/>
+         </Style>
+        </ListBox.ItemContainerStyle>
+        <ListBox.ItemTemplate>
+         <DataTemplate>
+          <Grid Margin="4,2">
+           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
+           <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                      ToolTip="{Binding DisplayName}" Margin="0,0,8,0"/>
+           <StackPanel Grid.Column="1">
+            <TextBlock Text="{Binding Capabilities}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Capabilities}"
+                       FontSize="13" Foreground="#B7C4CB"/>
+            <TextBlock Text="Нет вибрации" FontSize="12" Foreground="#FFD197">
+             <TextBlock.Style>
+              <Style TargetType="TextBlock">
+               <Setter Property="Visibility" Value="Collapsed"/>
+               <Style.Triggers><DataTrigger Binding="{Binding CanVibrate}" Value="False">
+                <Setter Property="Visibility" Value="Visible"/>
+               </DataTrigger></Style.Triggers>
+              </Style>
+             </TextBlock.Style>
+            </TextBlock>
+           </StackPanel>
+          </Grid>
+         </DataTemplate>
+        </ListBox.ItemTemplate>
+       </ListBox>
+       <TextBlock x:Name="DeviceListEmpty" Text="Список пока пуст" HorizontalAlignment="Center" Foreground="#A4AAB7"
+                  IsHitTestVisible="False"/>
+      </Grid>
+      <TextBlock x:Name="SelectedDeviceText" Margin="0,11,0,0" FontSize="14" FontWeight="SemiBold"
+         TextWrapping="Wrap" Foreground="#86F4CC" AutomationProperties.LiveSetting="Polite"/>
+      <TextBlock FontSize="13" Foreground="#ACB2BF" TextWrapping="Wrap" LineHeight="20" Margin="0,9,0,0"
+        Text="Если устройство не появилось, включи его и Bluetooth в Windows, отключи связь с телефоном и проверь, что у устройства стандартное имя. Поддержка зависит от модели и доступных функций."/>
+      <Grid Margin="0,20,0,0">
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="154"/>
+        <ColumnDefinition Width="10"/><ColumnDefinition Width="146"/>
+       </Grid.ColumnDefinitions>
+       <Button x:Name="ScanDevicesButton" Height="42" IsEnabled="False" Click="ScanDevicesClicked"
+         Background="#86F4CC" Foreground="#10241C" Content="Сканировать"/>
+       <Button x:Name="SelectDeviceButton" Grid.Column="2" Height="42" IsEnabled="False" Click="SelectDeviceClicked" Content="Выбрать"/>
+       <Button x:Name="DismissDevices" Grid.Column="4" Height="42" Click="CloseDevices" Content="К профилям"/>
       </Grid>
      </StackPanel>
     </Border>
