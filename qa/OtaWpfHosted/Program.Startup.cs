@@ -1,4 +1,7 @@
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using PulseDeck.Updates;
@@ -77,6 +80,21 @@ internal static partial class Program
 
         // Recreate what an existing shortcut does: execute the same alpha.9 image by
         // exact path. Only the test-only presentation flag differs (no visible GUI).
+        // Observations only: do not log the account, any SID, or any path.
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+        {
+            var defaultOwner = identity.Owner;
+            var user = identity.User;
+            LogObserved(name, "shortcut token default owner",
+                defaultOwner is null || user is null ? "Unknown" :
+                defaultOwner.Equals(user) ? "CurrentUser" :
+                defaultOwner.IsWellKnown(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid)
+                    ? "Administrators" : "Other");
+        }
+        // A hosted runner may have Administrators as its token default owner.
+        // Leave the production owner guard untouched; test its ordinary-user path
+        // in this isolated fixture. Hold the owner until every child has exited.
+        using var fixtureOwner = name == "shortcut-valid" ? ShortcutFixtureOwner.UseCurrentUser() : null;
         using var origin = StartActual(oldExe, "--ci-ota-shortcut", root, name + "-shortcut");
         int oldPid = origin.Id;
         Signal? rendered = null, ready = null;
@@ -139,6 +157,58 @@ internal static partial class Program
             !Directory.EnumerateFileSystemEntries(feed).Any(),
             "Opening the old shortcut changed the old binary, accepted floor, or offline feed.");
         Console.WriteLine("PASS " + name + " with no feed available");
+    }
+
+    sealed class ShortcutFixtureOwner(WindowsIdentity identity, SecurityIdentifier previous) : IDisposable
+    {
+        internal static ShortcutFixtureOwner? UseCurrentUser()
+        {
+            using var impersonated = WindowsIdentity.GetCurrent(ifImpersonating: true);
+            Need(impersonated is null, "Unexpected impersonation in shortcut fixture.");
+            var process = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.AdjustDefault);
+            try
+            {
+                var user = process.User ?? throw new InvalidDataException("Missing hosted token user.");
+                var owner = process.Owner ?? throw new InvalidDataException("Missing hosted token owner.");
+                if (owner.Equals(user))
+                {
+                    process.Dispose();
+                    return null;
+                }
+                Need(owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid), "Unexpected hosted token owner.");
+                SetOwner(process, user);
+                return new(process, owner);
+            }
+            catch
+            {
+                process.Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            try { SetOwner(identity, previous); }
+            finally { identity.Dispose(); }
+        }
+
+        static void SetOwner(WindowsIdentity identity, SecurityIdentifier owner)
+        {
+            byte[] binary = new byte[owner.BinaryLength];
+            owner.GetBinaryForm(binary, 0);
+            var pin = GCHandle.Alloc(binary, GCHandleType.Pinned);
+            try
+            {
+                IntPtr pointer = pin.AddrOfPinnedObject();
+                Need(SetTokenInformation(identity.AccessToken, 4, ref pointer, IntPtr.Size),
+                    "Could not set the fixture token owner: " + Marshal.GetLastPInvokeError());
+            }
+            finally { pin.Free(); }
+        }
+
+        [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool SetTokenInformation(SafeAccessTokenHandle token, int kind, ref IntPtr info, int bytes);
     }
 
     static async Task<string> ReadShortcutCacheResult(string signals, int oldPid, CancellationToken token)

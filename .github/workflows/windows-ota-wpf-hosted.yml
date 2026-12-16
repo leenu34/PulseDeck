@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - 'check/ota-wpf'
+      - 'check/ota-exact-candidate'
 
 permissions:
   contents: read
