@@ -501,7 +501,7 @@ public partial class MainWindow : Window
     void CloseHelp(object sender,RoutedEventArgs e)=>ShowHelp(false);
 
 
-    bool CanAutoOpenProfile()=>!preview&&autoProfileOptIn&&started&&IsLoaded&&IsVisible&&
+    bool CanAutoOpenProfile()=>!preview&&autoProfileOptIn&&started&&IsLoaded&&IsVisible&&IsEnabled&&Opacity>0&&
         WindowState!=WindowState.Minimized&&!closed&&!allowClose&&!busy&&!blockedUntilRestart&&!processCheckFailed&&
         !profileCatalogOpening&&!deviceScanBusy&&!devicePanelClosePending&&!deviceWindowClosePending&&
         !updateRunning&&!updateExitQueued&&!updateReleaseAttempted&&session.Active==null&&session.View==null&&
@@ -540,7 +540,9 @@ public partial class MainWindow : Window
             !string.Equals(name,"cs2",StringComparison.OrdinalIgnoreCase))return null;
         long startedAt=process.StartTime.ToUniversalTime().Ticks;
         var image=process.MainModule;
-        if(image==null||!FsPath.IsPathFullyQualified(image.FileName))return null;
+        if(image==null||!FsPath.IsPathFullyQualified(image.FileName)||
+            FsPath.GetPathRoot(image.FileName) is not {Length:3} drive||drive[1]!=':'||
+            new DriveInfo(drive).DriveType is not (DriveType.Fixed or DriveType.Removable))return null;
         string? game=null;
         if(string.Equals(name,"osu!",StringComparison.OrdinalIgnoreCase)&&
             string.Equals(FsPath.GetFileName(image.FileName),"osu!.exe",StringComparison.OrdinalIgnoreCase)&&
@@ -749,14 +751,12 @@ public partial class MainWindow : Window
         Refresh();
     }
 
-    async void ReturnHome(object sender,RoutedEventArgs e)
-    {
-        if(!busy&&!closed)RememberDismissedGame();
-        await GoBack();
-    }
+    async void ReturnHome(object sender,RoutedEventArgs e)=>await GoBack();
     async Task GoBack()
     {
         if(busy||closed)return;
+        // Suppress reopening this same process after Back or a cancelled picker.
+        RememberDismissedGame();
         busy=true;LiveState();
         try
         {
