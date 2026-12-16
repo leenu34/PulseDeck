@@ -1,4 +1,4 @@
-﻿PulseDeck   0.1.0-alpha.9   |   Windows x64
+﻿PulseDeck   0.1.0-alpha.10   |   Windows x64
 
 ПЕРВЫЙ ЗАПУСК
 1. Скачай ZIP с GitHub и распакуй целиком в новую папку. Не запускай
