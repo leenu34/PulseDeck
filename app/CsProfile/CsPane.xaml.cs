@@ -81,7 +81,7 @@ public partial class CsPane:UserControl {
             gsi.Start();
             gsiDetail="GSI: 127.0.0.1:37942 · жду данные";
             Status.Text="Жду CS2";
-            Footer.Text="Начни проверку и зайди в матч CS2. Устройство не требуется.";
+            Footer.Text="Проверь связь с CS2. Для проверки устройство не нужно.";
             watchdog.Start();
         }catch(Exception ex){
             gsi?.Dispose();gsi=null;

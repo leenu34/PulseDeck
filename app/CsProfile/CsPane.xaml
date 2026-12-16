@@ -228,7 +228,7 @@
                   Content="Начать проверку" Click="StartRun"/>
         </DockPanel>
         <TextBlock x:Name="Footer" Style="{StaticResource hint}" Margin="0,7,0,0"
-                   Text="Начни проверку и зайди в матч CS2. Устройство не требуется."/>
+                   Text="Настрой связь с CS2. Для проверки устройство не нужно."/>
       </StackPanel>
     </Border>
     <StackPanel Margin="3,0">
@@ -324,7 +324,7 @@
                   <Button x:Name="SetupGsi" DockPanel.Dock="Right" Click="ConfigureGsi" Margin="8,0,0,0" Padding="10,5" Content="Настроить GSI"/>
               <TextBlock FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" Text="Интеграция CS2"/>
             </DockPanel>
-            <Expander x:Name="AdvancedGsi" Header="Дополнительно" IsExpanded="False" Margin="0,5,0,0"
+            <Expander x:Name="AdvancedGsi" Header="Дополнительно" Foreground="#D6D8EE" IsExpanded="False" Margin="0,5,0,0"
                       HorizontalContentAlignment="Stretch">
               <WrapPanel Margin="0,6,0,0">
                 <Button x:Name="SpeedGsi" Content="Ускорить GSI" Click="AccelerateGsi" Padding="10,5" Margin="0,0,6,4"
