@@ -17,7 +17,7 @@ $candidate = Join-Path $root 'engine-ci-output/locked-candidate'
 $patch = Join-Path $PSScriptRoot 'pulsedeck-auth-stdin-v1.patch'
 $approved = Join-Path $PSScriptRoot 'approved-lock'
 $sourcePin = '6d879ff831bcf175249c094ff7ada76b1dee7bc2'
-$patchPin = '6f1203dc006c0de2e3937df9b0d632da17738742212b025f7879f489be4d40d3'
+$patchPin = '05f1ca97f607a0d5e91cb069798f5bc2a30b923aa2352cc2e780ac61f667f06f'
 $publishedCrate = '95f94ff6ed6d4ce3bd4dcf50429420f2ea839957e93978c83b30036e3be13c56'
 $compilerPin = 'd080e7dff1b0fc54541545252818f8cccf995d05'
 $toolchain = 'nightly-2026-09-28'
@@ -125,11 +125,18 @@ try {
     WritePlain (Join-Path $review 'provenance-proposed.json') @(ConvertTo-Json -InputObject $provenance)
     $tree = Checked 'cargo' @("+$toolchain",'tree','--locked','--target',$target,'-p','intiface-engine','-e','normal,build')
     WritePlain (Join-Path $review 'locked-engine-tree.txt') @($tree)
+    # The entire upstream workspace may retain unrelated SDL members in Cargo.lock.
+    # Require SDL to be absent in the Windows Engine's actual link/build graph.
+    if (($tree -join [char]10) -match '(?im)\b(?:buttplug_server_hwmgr_sdl_gamepad|sdl3(?:[-_][\w-]+)?) v\d') {
+        throw 'SDL gamepad/native code leaked into the Windows Engine dependency graph.'
+    }
 
     if ($Mode -eq 'review' -and !$ReviewCompile) { return }
     # This targeted test has no socket or device I/O; no other Rust tests run here.
     Checked 'cargo' @("+$toolchain",'test','--locked','--target',$target,'-p',
         'buttplug_transport_websocket_tungstenite','--lib','pulsedeck_preupgrade_policy_without_io') | Out-Host
+    Checked 'cargo' @("+$toolchain",'test','--locked','--target',$target,'-p','intiface-engine',
+        '--lib','pulsedeck_sdl_is_never_registered_and_flag_is_refused') | Out-Host
     Checked 'cargo' @("+$toolchain",'build','--locked','--release','-p','intiface-engine','--target',$target) | Out-Host
     RequireHash $lock $lockSha
     $exe = Join-Path $env:CARGO_TARGET_DIR "$target/release/intiface-engine.exe"
@@ -141,6 +148,14 @@ try {
     }
     & $exe 2> (Join-Path $review 'unauthenticated-launch-refused.txt')
     if ($LASTEXITCODE -eq 0) { throw 'Fork accepted an unauthenticated invocation.' }
+
+    # Must reject the SDL flag during validation, before reading stdin or binding.
+    # No BLE flag and no credentials are ever passed in these hosted probes.
+    $sdlDenial = Join-Path $review 'sdl-flag-refused.txt'
+    & $exe --pulsedeck-auth-stdin --websocket-listen-address 127.0.0.1:0 --max-ping-time 2000 --use-sdl-gamepad 2> $sdlDenial
+    if ($LASTEXITCODE -eq 0 -or (Get-Content -LiteralPath $sdlDenial -Raw) -notmatch 'Invalid options for authenticated PulseDeck mode') {
+        throw 'SDL flag was not explicitly refused before startup.'
+    }
 
     $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
     $msvcRoot = Checked $vswhere @('-latest','-products','*','-requires',

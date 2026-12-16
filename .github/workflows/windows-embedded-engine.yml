@@ -28,6 +28,10 @@ jobs:
   engine-windows:
     runs-on: windows-2022
     timeout-minutes: 42
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - name: Checkout PulseDeck inputs
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
