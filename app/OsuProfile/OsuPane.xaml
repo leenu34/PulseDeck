@@ -211,11 +211,8 @@
           <!-- Legacy preview namescope only. The shell owns the only visible stop. -->
           <Button x:Name="StopBtn" Visibility="Collapsed" Focusable="False" IsTabStop="False"
                   IsHitTestVisible="False" IsEnabled="False"/>
-          <Button x:Name="StartWithVibrationBtn" DockPanel.Dock="Right" Margin="8,0,0,0" Padding="14,0"
-                  Height="42" Content="Старт с вибрацией на попадания" Click="GuideStartWithVibration"
-                  IsDefault="False" IsEnabled="False" Visibility="Collapsed"/>
           <Button Height="42" x:Name="StartBtn" FontSize="15" Background="#FF85C4" Foreground="#251628"
-                  Content="Начать проверку" Click="StartRun"/>
+                  Content="Начать проверку" IsDefault="False" Click="StartRun"/>
         </DockPanel>
         <TextBlock x:Name="Footer" Style="{StaticResource hint}" Margin="0,7,0,0"
                    Text="Запусти osu!lazer отдельно. Проверка не включает устройство."/>
@@ -401,17 +398,21 @@
               <RadioButton x:Name="Good">Попадания</RadioButton>
               <RadioButton x:Name="Bad">Промахи</RadioButton>
             </UniformGrid>
-            <TextBlock Margin="0,0,0,3" Style="{StaticResource hint}">Источник для вибрации</TextBlock>
-            <ComboBox x:Name="PlaybackSource" SelectedIndex="0" Margin="0,0,0,3" Padding="9,5"
-                      Foreground="#F5F5FB" AutomationProperties.Name="Источник для вибрации">
-              <ComboBoxItem>Своя игра</ComboBoxItem>
-              <ComboBoxItem>Своя игра · Relax</ComboBoxItem>
-              <ComboBoxItem>Локальный Autoplay</ComboBoxItem>
-              <ComboBoxItem>Свой локальный повтор</ComboBoxItem>
-            </ComboBox>
-            <TextBlock x:Name="SourceHint" Style="{StaticResource hint}" FontSize="12"
-                       Margin="0,0,0,9" TextWrapping="Wrap"
-                       Text="Повторы и моды требуют отдельного выбора источника. Наблюдение не включает вибрацию."/>
+            <Expander Header="Дополнительно: Relax, автоплей и повторы"
+                      Margin="0,0,0,7" IsExpanded="False" HorizontalContentAlignment="Stretch">
+              <StackPanel Margin="0,5,0,0">
+                <ComboBox x:Name="PlaybackSource" SelectedIndex="0" Margin="0,0,0,3" Padding="9,5"
+                          Foreground="#F5F5FB" AutomationProperties.Name="Источник для вибрации">
+                  <ComboBoxItem>Своя игра</ComboBoxItem>
+                  <ComboBoxItem>Своя игра · Relax</ComboBoxItem>
+                  <ComboBoxItem>Локальный Autoplay</ComboBoxItem>
+                  <ComboBoxItem>Свой локальный повтор</ComboBoxItem>
+                </ComboBox>
+                <TextBlock x:Name="SourceHint" Style="{StaticResource hint}" FontSize="12"
+                           Margin="0,0,0,9" TextWrapping="Wrap"
+                           Text="Повторы и моды требуют отдельного выбора источника. Наблюдение не включает вибрацию."/>
+              </StackPanel>
+            </Expander>
             <DockPanel>
               <TextBlock DockPanel.Dock="Right" FontWeight="SemiBold" Foreground="#FF95D0" x:Name="PowerLabel"/>
               <TextBlock>Сила</TextBlock>

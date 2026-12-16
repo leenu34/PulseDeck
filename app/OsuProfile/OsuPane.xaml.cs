@@ -286,7 +286,7 @@ public partial class OsuPane:UserControl {
 
     void Labels(){
         PowerLabel.Text=$"{Power.Value:0} %";TimeLabel.Text=$"{Duration.Value:0} мс";
-        StartBtn.Content=running?"Запущено":Dry.IsChecked==true?"Начать проверку":"Включить вибрацию";
+        StartBtn.Content=running?"Запущено":Dry.IsChecked==true?"Начать проверку":"Старт";
     }
     // Discovery is an explicit no-output action. It does not depend on either
     // the tosu state or authorization to emit a positive motor command.
