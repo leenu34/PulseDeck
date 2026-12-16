@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../app/OsuProfile/OsuPolling.cs" Link="Product/OsuPolling.cs" />
+    <Compile Include="../../app/OsuProfile/OsuJudgements.cs" Link="Product/OsuJudgements.cs" />
+    <Compile Include="../../app/OsuProfile/OsuPlayback.cs" Link="Product/OsuPlayback.cs" />
+  </ItemGroup>
+</Project>

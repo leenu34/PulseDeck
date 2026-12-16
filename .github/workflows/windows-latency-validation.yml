@@ -32,3 +32,7 @@ jobs:
           [void][IO.Directory]::CreateDirectory($env:PULSEDECK_QA_SCRATCH)
           dotnet run --project qa/LatencyChecks.csproj -c Release -- 32 40 20
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic latency or correctness check failed.' }
+      - name: Validate shared osu UTF-8 decoding without a game or network
+        if: "always() && !cancelled()"
+        shell: pwsh
+        run: dotnet run --project qa/OsuUtf8Checks/OsuUtf8Checks.csproj -c Release

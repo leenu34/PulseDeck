@@ -98,6 +98,16 @@ internal static class OsuPolling
         a.TryGetValue<string>(out string? x) && b.TryGetValue<string>(out string? y) &&
         !string.IsNullOrWhiteSpace(x) && string.Equals(x,y,StringComparison.OrdinalIgnoreCase);
 
+    // The pinned tosu routes use sendJson -> response.end(JSON.stringify(...)),
+    // i.e. UTF-8 bytes. Parse those directly instead of transcoding via a UTF-16 string.
+    // Preserve UTF-8 BOM tolerance from HttpClient.GetStringAsync.
+    private static JsonNode? ParseUtf8(byte[] body)
+    {
+        const int BomLength=3;
+        bool bom=body.Length>=BomLength && body[0]==0xEF && body[1]==0xBB && body[2]==0xBF;
+        return JsonNode.Parse(body.AsSpan(bom?BomLength:0));
+    }
+
     internal static async Task<OsuSample> ReadAsync(
         HttpClient http,bool gateLive,bool foreground,bool active,CancellationToken token,
         Func<bool>? stillCurrent=null)
@@ -117,10 +127,10 @@ internal static class OsuPolling
             {
                 if(attempt!=0){frame=null;receipt=0;}
                 long request=Stopwatch.GetTimestamp();
-                string body=await http.GetStringAsync(v2,limit.Token).ConfigureAwait(false);
+                byte[] body=await http.GetByteArrayAsync(v2,limit.Token).ConfigureAwait(false);
                 receipt=Stopwatch.GetTimestamp();
                 readMs+=Stopwatch.GetElapsedTime(request,receipt).TotalMilliseconds;
-                frame=JsonNode.Parse(body);
+                frame=ParseUtf8(body);
                 required=foreground && frame is JsonObject v && v["state"] is JsonObject state &&
                     Int(state,"number",out int raw) && raw==2 && v["game"] is JsonObject game &&
                     game["focused"] is JsonValue focus && focus.TryGetValue<bool>(out bool focused) && focused &&
@@ -129,8 +139,8 @@ internal static class OsuPolling
                     return new(frame,OsuPair.NotNeeded,null,receipt,readMs,pairMs,false);
 
                 long second=Stopwatch.GetTimestamp();
-                string other=await http.GetStringAsync(sc,limit.Token).ConfigureAwait(false);
-                var companion=JsonNode.Parse(other);
+                byte[] other=await http.GetByteArrayAsync(sc,limit.Token).ConfigureAwait(false);
+                var companion=ParseUtf8(other);
                 var pair=Pair(frame,companion,out bool crossedTick,out var playback);
                 bool fresh=IsFresh(receipt);
                 pairMs+=Stopwatch.GetElapsedTime(second).TotalMilliseconds;
