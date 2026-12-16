@@ -339,6 +339,7 @@ public partial class OsuPane:UserControl {
             scanning?"Идёт поиск устройства.":"Поиск доступен в открытом профиле.";
         Devices.IsEnabled=Scan.IsEnabled&&Devices.Items.Count>0;
         Labels();
+        UpdateGuide();
     }
     Task Disconnect(){
         var c=client;client=null;

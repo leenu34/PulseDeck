@@ -612,3 +612,63 @@ public partial class MainWindow : Window
     int VisibleProfileCount()=>ProfileView.Content is FrameworkElement&&LiveShell.Visibility==Visibility.Visible?1:0;
     internal async Task<bool> FinishPreviewAsync()=>await session.StopAsync()&&await ReleaseDeviceCatalogAsync();
 }
+
+// Presentation only. This class has no knowledge of the SDK, telemetry,
+// settings or authorization; callers pass already-observed adapter state.
+internal enum GuidedStage { Game, Device, Start }
+
+internal readonly record struct GuidedProgress(GuidedStage Stage,bool GameDone,bool DeviceDone,bool Started,bool DrySkip)
+{
+    internal static GuidedProgress Read(bool gameReady,bool deviceSelected,bool dry,bool skipConfirmed,
+        bool editingGame,bool editingDevice,bool active,bool stopping)
+    {
+        bool setup=gameReady&&!editingGame;
+        bool drySkip=dry&&skipConfirmed&&!deviceSelected;
+        bool device=setup&&!editingDevice&&(deviceSelected||drySkip);
+        var stage=active||stopping?GuidedStage.Start:!setup?GuidedStage.Game:!device?GuidedStage.Device:GuidedStage.Start;
+        return new(stage,setup,device,active,drySkip&&device);
+    }
+}
+
+internal sealed class GuidedProfileFlow
+{
+    bool skip,editGame,editDevice;
+    GuidedProgress? lastPainted;
+
+    internal void RevisitGame()=>editGame=true;
+    internal void AcceptGame()=>editGame=false;
+    internal void RevisitDevice(){skip=false;editDevice=true;}
+    internal void AcceptDevice(){skip=false;editDevice=false;}
+    internal void AcceptDry(){skip=true;editDevice=false;}
+    internal bool EditingGame=>editGame;
+
+    internal GuidedProgress Read(bool gameReady,bool deviceSelected,bool dry,bool active,bool stopping)
+    {
+        if(!dry)skip=false;
+        return GuidedProgress.Read(gameReady,deviceSelected,dry,skip,editGame,editDevice,active,stopping);
+    }
+
+    internal void Paint(GuidedProgress p,TextBlock game,TextBlock device,TextBlock start,
+        UIElement gamePanel,UIElement devicePanel,UIElement startPanel,UIElement launch)
+    {
+        if(lastPainted==p)return;
+        lastPainted=p;
+        PaintMark(game,1,"Настроить игру",p.GameDone,p.Stage==GuidedStage.Game);
+        PaintMark(device,2,"Выбрать устройство",p.DeviceDone,p.Stage==GuidedStage.Device);
+        device.ToolTip=p.DrySkip?"Выбрана проверка без устройства.":null;
+        PaintMark(start,3,"Начать",p.Started,p.Stage==GuidedStage.Start);
+        Show(gamePanel,p.Stage==GuidedStage.Game);
+        Show(devicePanel,p.Stage==GuidedStage.Device);
+        Show(startPanel,p.Stage==GuidedStage.Start);
+        Show(launch,p.Stage==GuidedStage.Start);
+    }
+
+    static void PaintMark(TextBlock mark,int number,string title,bool done,bool active)
+    {
+        mark.Text=(done?"✓":number.ToString())+"  "+title;
+        mark.Opacity=active||done?1:.55;
+        mark.FontWeight=active?FontWeights.Bold:FontWeights.SemiBold;
+    }
+
+    internal static void Show(UIElement item,bool value)=>item.Visibility=value?Visibility.Visible:Visibility.Collapsed;
+}

@@ -9,6 +9,92 @@ namespace PulseDeck.CsProfile;
 
 public partial class CsPane
 {
+    bool guidedGsiConfirmed;
+    string? guidedGsiSetupNotice;
+    readonly GuidedProfileFlow guide=new();
+
+    bool GuideDeviceIsLive()
+    {
+        try
+        {
+            return Devices.SelectedItem is ComboBoxItem {Tag:not null} choice &&
+                client is {Connected:true} current && deviceConnection?.IsSafe==true &&
+                current.Devices.Any(d=>ReferenceEquals(d,choice.Tag));
+        }
+        catch {return false;}
+    }
+
+    void UpdateGuide()
+    {
+        // Selection changes can be raised while XAML named controls are still loading.
+        if(GuideStartPanel==null||GuideLaunchArea==null||GuideStartMark==null)return;
+        if(lastFrame!=null)guidedGsiConfirmed=true;
+        bool game=gsi!=null&&guidedGsiConfirmed;
+        bool live=GuideDeviceIsLive();
+        var p=guide.Read(game,live,Dry.IsChecked==true,running,stopping);
+        guide.Paint(p,GuideGameMark,GuideDeviceMark,GuideStartMark,GuideGamePanel,
+            GuideDevicePanel,GuideStartPanel,GuideLaunchArea);
+        bool edit=!selfCheck&&!closing&&!running&&!stopping&&!scanning&&!setupBusy;
+        GuideSkipDevice.IsEnabled=edit&&game;
+        GuidedProfileFlow.Show(GuideConfirmDevice,live);
+        GuideConfirmDevice.IsEnabled=edit&&live;
+        GuidedProfileFlow.Show(GuideStartLinks,edit);
+        GuidedProfileFlow.Show(GuideContinueGame,guide.EditingGame&&game);
+        GuideContinueGame.IsEnabled=edit&&game;
+        GuideGameNotice.Text=guidedGsiSetupNotice??"";
+        GuidedProfileFlow.Show(GuideGameNotice,guidedGsiSetupNotice!=null&&p.Stage!=GuidedStage.Game);
+        GuidedProfileFlow.Show(GuideActionMode,p.Stage==GuidedStage.Start);
+    }
+
+    void GuideSelectionChanged(object sender,SelectionChangedEventArgs e)
+    {
+        if(GuideDeviceIsLive())guide.AcceptDevice();
+        UpdateGuide();
+    }
+
+    void GuideKeepDevice(object sender,RoutedEventArgs e)
+    {
+        if(!GuideConfirmDevice.IsEnabled||GuideDevicePanel.Visibility!=Visibility.Visible||!GuideDeviceIsLive())return;
+        guide.AcceptDevice();UpdateGuide();
+    }
+
+    void GuideChooseDry(object sender,RoutedEventArgs e)
+    {
+        if(!GuideSkipDevice.IsEnabled||GuideDevicePanel.Visibility!=Visibility.Visible)return;
+        Dry.IsChecked=true;
+        guide.AcceptDry();UpdateGuide();
+    }
+
+    void GuideEditDevice(object sender,RoutedEventArgs e)
+    {
+        if(selfCheck||closing||running||stopping||scanning||setupBusy)return;
+        guide.RevisitDevice();UpdateGuide();
+    }
+
+    void GuideEditGame(object sender,RoutedEventArgs e)
+    {
+        if(selfCheck||closing||running||stopping||scanning||setupBusy)return;
+        guide.RevisitGame();UpdateGuide();
+    }
+
+    void GuideKeepGame(object sender,RoutedEventArgs e)
+    {
+        if(!GuideContinueGame.IsEnabled||GuideGamePanel.Visibility!=Visibility.Visible)return;
+        guide.AcceptGame();UpdateGuide();
+    }
+
+    void ObserveGuidedSetup(GsiSetup.Action action,bool ready,string message)
+    {
+        if(action==GsiSetup.Action.Configure)
+        {
+            guidedGsiConfirmed=ready&&gsi!=null;
+            guidedGsiSetupNotice=guidedGsiConfirmed?message:null;
+            if(guidedGsiConfirmed)guide.AcceptGame();
+        }
+        else if(ready&&gsi!=null)guidedGsiSetupNotice=message;
+        UpdateGuide();
+    }
+
     // At the normal shell width, put setup and reaction side by side. A
     // narrower window stacks them in the shell's single shared viewport.
     private void FitSettingsColumns(object sender, SizeChangedEventArgs e)
@@ -158,6 +244,7 @@ public partial class CsPane
     // These are indicators only; the display timer never initiates a connection or a command.
     private void RefreshUi(object? sender, EventArgs e)
     {
+        UpdateGuide();
         bool connected = false;
         try { connected = client?.Connected == true; }
         catch (Exception) { /* A retired SDK client is treated as disconnected. */ }

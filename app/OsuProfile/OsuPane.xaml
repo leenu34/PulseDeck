@@ -207,7 +207,7 @@
     <Border DockPanel.Dock="Bottom" Background="#191A29" BorderBrush="#34364B" BorderThickness="1" CornerRadius="10"
             Padding="10,7" Margin="3,7,3,0">
       <StackPanel>
-        <DockPanel>
+        <DockPanel x:Name="GuideLaunchArea" Visibility="Collapsed">
           <!-- Legacy preview namescope only. The shell owns the only visible stop. -->
           <Button x:Name="StopBtn" Visibility="Collapsed" Focusable="False" IsTabStop="False"
                   IsHitTestVisible="False" IsEnabled="False"/>
@@ -295,9 +295,25 @@
           </Grid>
         </Border>
 
-        <WrapPanel ItemWidth="320" Margin="-5,0" SizeChanged="FitSettingsColumns">
-          <StackPanel Margin="5,0">
-            <Border Style="{StaticResource panel}">
+        <UniformGrid Columns="3" Margin="0,1,0,9">
+          <Border Background="#282337" CornerRadius="7" Padding="8,5" Margin="0,0,4,0">
+            <TextBlock x:Name="GuideGameMark" Text="1  Настроить игру" Foreground="#FFC2E7" FontWeight="Bold" FontSize="13" TextWrapping="Wrap"/>
+          </Border>
+          <Border Background="#252636" CornerRadius="7" Padding="8,5" Margin="0,0,4,0">
+            <TextBlock x:Name="GuideDeviceMark" Text="2  Выбрать устройство" Foreground="#FFC2E7" Opacity=".55" FontSize="13" TextWrapping="Wrap"/>
+          </Border>
+          <Border Background="#252636" CornerRadius="7" Padding="8,5">
+            <TextBlock x:Name="GuideStartMark" Text="3  Начать" Foreground="#FFC2E7" Opacity=".55" FontSize="13" TextWrapping="Wrap"/>
+          </Border>
+        </UniformGrid>
+        <Border x:Name="GuideGamePanel" Style="{StaticResource panel}">
+          <StackPanel>
+            <TextBlock Text="Подготовка osu!lazer" FontSize="15" FontWeight="SemiBold"/>
+            <TextBlock Style="{StaticResource hint}" Margin="0,6,0,0"
+                       Text="Запусти osu!lazer отдельно. PulseDeck подготовит локальный tosu; состояние подключения видно сверху."/>
+          </StackPanel>
+        </Border>
+        <Border x:Name="GuideDevicePanel" Style="{StaticResource panel}" Visibility="Collapsed">
               <StackPanel>
                 <DockPanel>
                   <TextBlock x:Name="IntifaceState" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
@@ -307,7 +323,8 @@
               <Button x:Name="Scan" Background="#24423F" Foreground="#96F6DE" DockPanel.Dock="Right" Margin="10,0,0,0" Click="Find" Content="Найти"/>
               <Grid>
                 <ComboBox x:Name="Devices" VerticalContentAlignment="Center" Padding="9,5" FontSize="14"
-                          Foreground="#F5F5FB" AutomationProperties.Name="Устройство Intiface" IsEnabled="False"/>
+                          Foreground="#F5F5FB" AutomationProperties.Name="Устройство Intiface"
+                          SelectionChanged="GuideSelectionChanged" IsEnabled="False"/>
                 <TextBlock Foreground="#A4A7C1" Text="Выбери устройство" Margin="12,0,30,0"
                            VerticalAlignment="Center" IsHitTestVisible="False">
                   <TextBlock.Style>
@@ -324,12 +341,17 @@
               </Grid>
             </DockPanel>
             <TextBlock x:Name="Note" Margin="0,6,0,0" Style="{StaticResource hint}"
-                       Text="Включи Start Engine в Intiface и нажми «Найти»."/>
-              </StackPanel>
-            </Border>
+                       Text="Нажми «Найти», чтобы выбрать устройство. Поиск не включает вибрацию."/>
+            <WrapPanel Margin="0,8,0,0">
+              <Button x:Name="GuideConfirmDevice" Visibility="Collapsed" Content="Оставить это устройство"
+                      Click="GuideKeepDevice" Padding="10,5" Margin="0,0,6,3"/>
+              <Button x:Name="GuideSkipDevice" Content="Продолжить без вибрации" Click="GuideChooseDry"
+                      Padding="10,5" Margin="0,0,6,3"/>
+
+            </WrapPanel>
           </StackPanel>
-          <StackPanel Margin="5,0">
-            <Border Style="{StaticResource panel}">
+        </Border>
+        <Border x:Name="GuideStartPanel" Style="{StaticResource panel}" Visibility="Collapsed">
               <StackPanel>
                 <DockPanel>
                   <TextBlock x:Name="OutputState" DockPanel.Dock="Right" VerticalAlignment="Center" Style="{StaticResource hint}"
@@ -370,10 +392,12 @@
                     IsSnapToTickEnabled="True" Margin="0,3,0,0" AutomationProperties.Name="Длительность, миллисекунды"/>
             <TextBlock x:Name="SettingsHint" Style="{StaticResource hint}" FontSize="12" Margin="0,6,0,0"
                        Text="Старт не выше 20 %. Разрешение на 100 % не сохраняется."/>
-              </StackPanel>
-            </Border>
+            <WrapPanel x:Name="GuideStartLinks" Margin="0,7,0,0">
+              <Button Content="Изменить выбор устройства" Click="GuideEditDevice" Padding="10,5" Margin="0,0,6,3"/>
+
+            </WrapPanel>
           </StackPanel>
-        </WrapPanel>
+        </Border>
         <Expander x:Name="Diagnostics" Header="Диагностика" Foreground="#D6D8EE" HorizontalContentAlignment="Stretch">
           <Border Style="{StaticResource panel}" Margin="0,7,0,0">
             <StackPanel>

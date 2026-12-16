@@ -9,6 +9,62 @@ namespace PulseDeck.OsuProfile;
 
 public partial class OsuPane
 {
+    readonly GuidedProfileFlow guide=new();
+
+    bool GuideDeviceIsLive()
+    {
+        try
+        {
+            return Devices.SelectedItem is ComboBoxItem {Tag:not null} choice &&
+                client is {Connected:true} current && deviceConnection?.IsSafe==true &&
+                current.Devices.Any(d=>ReferenceEquals(d,choice.Tag));
+        }
+        catch {return false;}
+    }
+
+    void UpdateGuide()
+    {
+        // Selection changes can be raised while XAML named controls are still loading.
+        if(GuideStartPanel==null||GuideLaunchArea==null||GuideStartMark==null)return;
+        bool game=available;
+        bool live=GuideDeviceIsLive();
+        var p=guide.Read(game,live,Dry.IsChecked==true,running,stopping);
+        guide.Paint(p,GuideGameMark,GuideDeviceMark,GuideStartMark,GuideGamePanel,
+            GuideDevicePanel,GuideStartPanel,GuideLaunchArea);
+        bool edit=!preview&&!closing&&!running&&!stopping&&!scanning;
+        GuideSkipDevice.IsEnabled=edit&&game;
+        GuidedProfileFlow.Show(GuideConfirmDevice,live);
+        GuideConfirmDevice.IsEnabled=edit&&live;
+        GuidedProfileFlow.Show(GuideStartLinks,edit);
+
+    }
+
+    void GuideSelectionChanged(object sender,SelectionChangedEventArgs e)
+    {
+        if(GuideDeviceIsLive())guide.AcceptDevice();
+        UpdateGuide();
+    }
+
+    void GuideKeepDevice(object sender,RoutedEventArgs e)
+    {
+        if(!GuideConfirmDevice.IsEnabled||GuideDevicePanel.Visibility!=Visibility.Visible||!GuideDeviceIsLive())return;
+        guide.AcceptDevice();UpdateGuide();
+    }
+
+    void GuideChooseDry(object sender,RoutedEventArgs e)
+    {
+        if(!GuideSkipDevice.IsEnabled||GuideDevicePanel.Visibility!=Visibility.Visible)return;
+        Dry.IsChecked=true;
+        guide.AcceptDry();UpdateGuide();
+    }
+
+    void GuideEditDevice(object sender,RoutedEventArgs e)
+    {
+        if(preview||closing||running||stopping||scanning)return;
+        guide.RevisitDevice();UpdateGuide();
+    }
+
+
     // At the normal shell width, put setup and reaction side by side. A
     // narrower window stacks them in the shell's single shared viewport.
     private void FitSettingsColumns(object sender, SizeChangedEventArgs e)
@@ -170,6 +226,7 @@ public partial class OsuPane
     // These are indicators only; the display timer never initiates a connection or a command.
     private void RefreshUi(object? sender, EventArgs e)
     {
+        UpdateGuide();
         bool connected = false;
         try { connected = client?.Connected == true; }
         catch (Exception) { /* A retired SDK client is treated as disconnected. */ }

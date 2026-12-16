@@ -139,6 +139,7 @@ public partial class CsPane:UserControl {
             SetupPath.Visibility=output.manual?Visibility.Visible:Visibility.Collapsed;
             SetupState.Text=output.message;
             if(output.ready)StartListener();
+            ObserveGuidedSetup(action,output.ready,output.message);
         }finally{
             setupBusy=false; SetupPath.IsEnabled=!closing;
             if(!closing)LockControls();
@@ -314,6 +315,7 @@ public partial class CsPane:UserControl {
         Scan.IsEnabled=idle && !outputUnconfirmed && !disconnectFailed && !selfCheck && gsi!=null;
         Devices.IsEnabled=Scan.IsEnabled&&Devices.Items.Count>0;
         Labels();
+        UpdateGuide();
     }
     Task Disconnect(){
         var c=client;client=null;

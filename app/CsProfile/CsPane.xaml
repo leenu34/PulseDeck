@@ -216,11 +216,11 @@
     <Border DockPanel.Dock="Bottom" Background="#191A29" BorderBrush="#34364B" BorderThickness="1" CornerRadius="10"
             Padding="10,7" Margin="3,7,3,0">
       <StackPanel>
-        <DockPanel Margin="-2,-3,0,6">
+        <DockPanel x:Name="GuideActionMode" Margin="-2,-3,0,6" Visibility="Collapsed">
           <CheckBox x:Name="Dry" Width="177" IsChecked="True" ToolTip="Сними галочку и нажми «Включить вибрацию», только когда будешь готов.">Без вибрации</CheckBox>
           <TextBlock x:Name="OutputState" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource hint}" Text="Не запущено"/>
         </DockPanel>
-        <DockPanel>
+        <DockPanel x:Name="GuideLaunchArea" Visibility="Collapsed">
           <!-- Legacy preview namescope only. The shell owns the only visible stop. -->
           <Button x:Name="StopBtn" Visibility="Collapsed" Focusable="False" IsTabStop="False"
                   IsHitTestVisible="False" IsEnabled="False"/>
@@ -306,27 +306,42 @@
           </Grid>
         </Border>
 
-        <WrapPanel ItemWidth="320" Margin="-5,0" SizeChanged="FitSettingsColumns">
-          <StackPanel Margin="5,0">
-            <Border Style="{StaticResource panel}">
+        <UniformGrid Columns="3" Margin="0,1,0,9">
+          <Border Background="#282337" CornerRadius="7" Padding="8,5" Margin="0,0,4,0">
+            <TextBlock x:Name="GuideGameMark" Text="1  Настроить игру" Foreground="#FFCC8F" FontWeight="Bold" FontSize="13" TextWrapping="Wrap"/>
+          </Border>
+          <Border Background="#252636" CornerRadius="7" Padding="8,5" Margin="0,0,4,0">
+            <TextBlock x:Name="GuideDeviceMark" Text="2  Выбрать устройство" Foreground="#FFCC8F" Opacity=".55" FontSize="13" TextWrapping="Wrap"/>
+          </Border>
+          <Border Background="#252636" CornerRadius="7" Padding="8,5">
+            <TextBlock x:Name="GuideStartMark" Text="3  Начать" Foreground="#FFCC8F" Opacity=".55" FontSize="13" TextWrapping="Wrap"/>
+          </Border>
+        </UniformGrid>
+        <TextBlock x:Name="GuideGameNotice" Style="{StaticResource hint}" Margin="0,0,0,7" Visibility="Collapsed"/>
+        <Border x:Name="GuideGamePanel" Style="{StaticResource panel}">
               <StackPanel>
                 <DockPanel>
                   <Button x:Name="SetupGsi" DockPanel.Dock="Right" Click="ConfigureGsi" Margin="8,0,0,0" Padding="10,5" Content="Настроить GSI"/>
               <TextBlock FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" Text="Интеграция CS2"/>
             </DockPanel>
-                        <WrapPanel Margin="0,7,0,0">
-              <Button x:Name="SpeedGsi" Content="Ускорить GSI" Click="AccelerateGsi" Padding="10,5" Margin="0,0,6,4"
+            <Expander x:Name="AdvancedGsi" Header="Дополнительно" IsExpanded="False" Margin="0,5,0,0"
+                      HorizontalContentAlignment="Stretch">
+              <WrapPanel Margin="0,6,0,0">
+                <Button x:Name="SpeedGsi" Content="Ускорить GSI" Click="AccelerateGsi" Padding="10,5" Margin="0,0,6,4"
                       ToolTip="Только базовый конфиг PulseDeck. Сохранит локальную копию. После изменения перезапусти CS2."/>
               <Button x:Name="RestoreGsi" Content="Вернуть базовый GSI" Click="RestoreGsiSpeed" Padding="10,5" Margin="0,0,0,4"
                       ToolTip="Восстановит локальную копию, созданную при ускорении. После изменения перезапусти CS2."/>
-            </WrapPanel>
+              </WrapPanel>
+            </Expander>
             <TextBlock x:Name="SetupState" Style="{StaticResource hint}" Margin="0,2,0,0"
-                       Text="Новое подключение использует быстрый GSI. Для старого конфига выбери «Ускорить GSI»; понадобится перезапуск игры."/>
+                       Text="Настрой GSI в папке CS2. Если игра уже открыта, после настройки перезапусти её."/>
             <TextBox x:Name="SetupPath" Visibility="Collapsed" Margin="0,8,0,0" Padding="8,5" Background="#202234" Foreground="#FFFFFF"
                      AutomationProperties.Name="Папка игры CS2" ToolTip="Вставь полный путь к папке Counter-Strike Global Offensive."/>
+            <Button x:Name="GuideContinueGame" Visibility="Collapsed" Content="К выбору устройства" Click="GuideKeepGame"
+                    HorizontalAlignment="Left" Padding="10,5" Margin="0,8,0,0"/>
           </StackPanel>
         </Border>
-        <Border Style="{StaticResource panel}">
+        <Border x:Name="GuideDevicePanel" Style="{StaticResource panel}" Visibility="Collapsed">
           <StackPanel>
             <DockPanel>
               <TextBlock x:Name="IntifaceState" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"
@@ -336,7 +351,8 @@
               <Button x:Name="Scan" Background="#24423F" Foreground="#96F6DE" DockPanel.Dock="Right" Margin="10,0,0,0" Click="Find" Content="Найти"/>
               <Grid>
                 <ComboBox x:Name="Devices" VerticalContentAlignment="Center" Padding="9,5" FontSize="14"
-                          Foreground="#F5F5FB" AutomationProperties.Name="Устройство Intiface" IsEnabled="False"/>
+                          Foreground="#F5F5FB" AutomationProperties.Name="Устройство Intiface"
+                          SelectionChanged="GuideSelectionChanged" IsEnabled="False"/>
                 <TextBlock Foreground="#A4A7C1" Text="Выбери устройство" Margin="12,0,30,0"
                            VerticalAlignment="Center" IsHitTestVisible="False">
                   <TextBlock.Style>
@@ -353,12 +369,17 @@
               </Grid>
             </DockPanel>
             <TextBlock x:Name="Note" Margin="0,6,0,0" Style="{StaticResource hint}"
-                       Text="Для вибрации: Start Engine в Intiface → «Найти» → выбери устройство."/>
-              </StackPanel>
-            </Border>
+                       Text="Нажми «Найти», чтобы выбрать устройство. Поиск не включает вибрацию."/>
+            <WrapPanel Margin="0,8,0,0">
+              <Button x:Name="GuideConfirmDevice" Visibility="Collapsed" Content="Оставить это устройство"
+                      Click="GuideKeepDevice" Padding="10,5" Margin="0,0,6,3"/>
+              <Button x:Name="GuideSkipDevice" Content="Продолжить без вибрации" Click="GuideChooseDry"
+                      Padding="10,5" Margin="0,0,6,3"/>
+              <Button Content="К настройке игры" Click="GuideEditGame" Padding="10,5" Margin="0,0,0,3"/>
+            </WrapPanel>
           </StackPanel>
-          <StackPanel Margin="5,0">
-            <Border Style="{StaticResource panel}">
+        </Border>
+        <Border x:Name="GuideStartPanel" Style="{StaticResource panel}" Visibility="Collapsed">
               <StackPanel>
                 <DockPanel>
                   <TextBlock FontWeight="SemiBold" FontSize="16">События</TextBlock>
@@ -384,10 +405,12 @@
                     IsSnapToTickEnabled="True" Margin="0,3,0,0" AutomationProperties.Name="Лимит длительности при уроне, миллисекунды"/>
             <TextBlock x:Name="SettingsHint" Style="{StaticResource hint}" FontSize="12" Margin="0,6,0,0"
                        Text="Сила и длительность сохраняются на этом ПК."/>
-              </StackPanel>
-            </Border>
+            <WrapPanel x:Name="GuideStartLinks" Margin="0,7,0,0">
+              <Button Content="Изменить выбор устройства" Click="GuideEditDevice" Padding="10,5" Margin="0,0,6,3"/>
+              <Button Content="К настройке игры" Click="GuideEditGame" Padding="10,5" Margin="0,0,0,3"/>
+            </WrapPanel>
           </StackPanel>
-        </WrapPanel>
+        </Border>
         <Expander x:Name="Diagnostics" Header="Диагностика" Foreground="#D6D8EE" HorizontalContentAlignment="Stretch">
           <Border Style="{StaticResource panel}" Margin="0,7,0,0">
             <StackPanel>
