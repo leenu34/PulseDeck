@@ -1,0 +1,21 @@
+name: Alpha 9 exact notice archive layout
+on:
+  push:
+    branches: [check/alpha9-notice-layout]
+permissions:
+  contents: read
+jobs:
+  archive-layout:
+    if: github.repository == 'leenu34/PulseDeck'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Verify consent, trust and archive layout with offline fixtures
+        shell: pwsh
+        run: dotnet run --project updates/tests/UpdateTests.csproj -c Release

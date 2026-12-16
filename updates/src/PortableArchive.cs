@@ -31,7 +31,8 @@ public static class PortableArchive
         ["engine/intiface/PulseDeck-IntifaceEngine.exe"] = 64L * 1024 * 1024,
         ["Info/intiface/engine.json"] = 8L * 1024,
         ["Info/intiface/LICENSE.txt"] = 64L * 1024,
-        ["Info/intiface/THIRD-PARTY-NOTICES.txt"] = 2L * 1024 * 1024
+        ["Info/intiface/THIRD-PARTY-NOTICES.txt"] = 2L * 1024 * 1024,
+        ["Info/intiface/COPYRIGHT-library.html"] = 2L * 1024 * 1024
     };
 
     // Mirror the explicit portable source set in tools/Pack.ps1. New source files
@@ -190,7 +191,7 @@ public static class PortableArchive
     {
         if (s.Length is 0 or > 90 || s[0] == '.' || s.EndsWith('.') || s.EndsWith(' ') ||
             s[0] == ' ' || s.Any(c => char.IsControl(c) || "<>:\"\\|?*".Contains(c))) return false;
-        if (s != "Прочитай.txt" && !s.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-')) return false;
+        if (s != "╨Я╤А╨╛╤З╨╕╤В╨░╨╣.txt" && !s.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-')) return false;
         string stem = s.Split('.')[0].ToUpperInvariant();
         return stem is not ("CON" or "PRN" or "AUX" or "NUL" or "CLOCK" or "CONIN" or "CONOUT")
             && !(stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal)
@@ -202,7 +203,7 @@ public static class PortableArchive
         if (rel == Exe || rel == Osu) return 384L * 1024 * 1024;
         if (rel == "Info/tosu-source.zip") return 64L * 1024 * 1024;
         if (Notices.Contains(rel)) return 8L * 1024 * 1024;
-        if (rel is OsuEnv or "Прочитай.txt") return 128L * 1024;
+        if (rel is OsuEnv or "╨Я╤А╨╛╤З╨╕╤В╨░╨╣.txt") return 128L * 1024;
         if (EngineFiles.TryGetValue(rel, out long engineLimit)) return engineLimit;
         return SourceFiles.Contains(rel) ? 2L * 1024 * 1024 : 0;
     }

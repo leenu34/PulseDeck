@@ -73,6 +73,38 @@ stub.Reply = uri => uri.AbsoluteUri == "https://github.com/Example/PulseDeck/rel
 var saved = await feed.StageAfterApprovalAsync(offer, floor, dir, true);
 Assert(File.ReadAllBytes(saved).SequenceEqual(payload) && Path.GetFileName(saved) == m.File, "stage only");
 await Reject("no overwrite", () => feed.StageAfterApprovalAsync(offer, floor, dir, true));
+// The new release seed accepts one complete, fixed embedded Engine set.
+string[] engineEntries = [
+    "engine/intiface/PulseDeck-IntifaceEngine.exe",
+    "Info/intiface/engine.json",
+    "Info/intiface/LICENSE.txt",
+    "Info/intiface/THIRD-PARTY-NOTICES.txt",
+    "Info/intiface/COPYRIGHT-library.html"
+];
+Task InspectNoticeLayout(IEnumerable<string> embedded, int noticeBytes = 1)
+{
+    using var stream = new MemoryStream();
+    using (var zip = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+    {
+        foreach (var name in new[] { "PulseDeck.exe", "games/osu/tosu/tosu.exe", "games/osu/tosu/tosu.env" }.Concat(embedded))
+        {
+            var entry = zip.CreateEntry("PulseDeck/" + name);
+            using var output = entry.Open();
+            output.Write(new byte[name == engineEntries[^1] ? noticeBytes : 1]);
+        }
+    }
+    PortableArchive.ValidateLayout(stream);
+    return Task.CompletedTask;
+}
+await InspectNoticeLayout([]); Pass("external Central archive remains accepted");
+await InspectNoticeLayout(engineEntries, 1512515); Pass("complete embedded archive with Rust std notice");
+foreach (var entry in engineEntries)
+    await Reject("incomplete embedded archive: " + entry, () => InspectNoticeLayout(engineEntries.Where(e => e != entry)));
+await Reject("orphan Rust notice", () => InspectNoticeLayout([engineEntries[^1]]));
+await Reject("oversized Rust notice", () => InspectNoticeLayout(engineEntries, 2 * 1024 * 1024 + 1));
+await Reject("wrong notice case", () => InspectNoticeLayout(engineEntries[..^1].Append(engineEntries[^1].ToLowerInvariant())));
+await Reject("unknown engine notice", () => InspectNoticeLayout(engineEntries.Append("Info/intiface/extra.html")));
+
 Console.WriteLine($"{passed} checks passed, synthetic transport only; no network or private key stored.");
 
 sealed class FakeHttp : HttpMessageHandler
