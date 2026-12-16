@@ -275,7 +275,7 @@ def native_items(target: Path, row: dict, identity: tuple[str, str]) -> dict:
 
 def main() -> None:
     gates = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-             "RUNNER_OS": "Windows", "RUNNER_ARCH": "X64", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/check/intiface-gnullvm-license"}
+             "RUNNER_OS": "Windows", "RUNNER_ARCH": "X64", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/check/intiface-gnullvm-license2"}
     need(sys.platform == "win32" and all(os.getenv(k) == v for k, v in gates.items()),
          "named QA branch on hosted Windows x64 only")
     need(len(sys.argv) == 1, "fixed hosted job paths only")

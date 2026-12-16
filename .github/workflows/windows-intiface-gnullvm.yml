@@ -1,7 +1,7 @@
 name: QA collect LLVM Intiface third-party license evidence
 on:
   push:
-    branches: [check/intiface-gnullvm-license]
+    branches: [check/intiface-gnullvm-license2]
 permissions:
   contents: read
 jobs:
@@ -192,6 +192,7 @@ jobs:
             $review = New-Item -Path (Join-Path $env:GITHUB_WORKSPACE 'engine-ci-output/review') -ItemType Directory -Force
             $candidate = New-Item -Path (Join-Path $env:GITHUB_WORKSPACE 'engine-ci-output/locked-candidate') -ItemType Directory -Force
             $fork = [ordered]@{
+              schema=1
               upstream='6d879ff831bcf175249c094ff7ada76b1dee7bc2'
               patchSha256='05f1ca97f607a0d5e91cb069798f5bc2a30b923aa2352cc2e780ac61f667f06f'
               rustCommit='d080e7dff1b0fc54541545252818f8cccf995d05'
