@@ -274,7 +274,7 @@
               <DockPanel>
                 <Border DockPanel.Dock="Right" Margin="10,0,0,0" VerticalAlignment="Center"
                         Background="#EC222237" BorderThickness="1" BorderBrush="#565375" Padding="10,3" CornerRadius="13">
-                  <TextBlock x:Name="Mode" Foreground="#F3E9FD" Text="mania  /  standard" FontWeight="SemiBold" FontSize="13"/>
+                  <TextBlock x:Name="Mode" Foreground="#F3E9FD" Text="Ожидание режима" FontWeight="SemiBold" FontSize="13"/>
                 </Border>
                 <Ellipse DockPanel.Dock="Left" VerticalAlignment="Center" Height="8" Width="8" Margin="0,0,9,0"
                          Fill="{Binding Foreground, ElementName=Status}"/>
@@ -288,16 +288,18 @@
                   <ColumnDefinition Width="4*"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                  <TextBlock Style="{StaticResource hint}" FontWeight="SemiBold">Попадания</TextBlock>
+                  <TextBlock x:Name="HitCaption" Style="{StaticResource hint}" FontWeight="SemiBold">Попадания</TextBlock>
                   <TextBlock x:Name="Hits" FontSize="36" FontWeight="Bold" Foreground="#73F2D1"
                              Typography.NumeralAlignment="Tabular" LineHeight="43" LineStackingStrategy="BlockLineHeight">0</TextBlock>
                 </StackPanel>
                 <StackPanel Grid.Column="1">
-                  <TextBlock Style="{StaticResource hint}" FontWeight="SemiBold">Промахи</TextBlock>
+                  <TextBlock x:Name="MissCaption" Style="{StaticResource hint}" FontWeight="SemiBold">Промахи</TextBlock>
                   <TextBlock x:Name="Miss" Foreground="#FF8CC7" FontSize="36" FontWeight="Bold"
                              Typography.NumeralAlignment="Tabular" LineHeight="43" LineStackingStrategy="BlockLineHeight">0</TextBlock>
                 </StackPanel>
               </Grid>
+              <TextBlock x:Name="ModeDetail" Style="{StaticResource hint}" Margin="0,5,0,0"
+                         TextWrapping="Wrap" Visibility="Collapsed"/>
             </StackPanel>
           </Grid>
         </Border>
@@ -378,4 +380,5 @@
     </ScrollViewer>
   </DockPanel>
 </UserControl>
+
 

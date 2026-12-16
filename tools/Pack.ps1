@@ -3,9 +3,9 @@
 .SYNOPSIS
   Build and smoke-test PulseDeck offline for Windows x64.
 .EXAMPLE
-  .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-win-x64.zip' -VerifyOnly
+  .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-alpha.3-win-x64.zip' -VerifyOnly
 .EXAMPLE
-  .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-win-x64.zip'
+  .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-alpha.3-win-x64.zip'
 .NOTES
   Use a clean, trusted checkout. Requires PowerShell 7.2+, .NET 10 SDK,
   installed 10.0.7 runtime packs, Buttplug 5.0.1 and its dependencies cached.
@@ -79,6 +79,7 @@ $files = @(
     'app\CsProfile\CsPane.xaml',
     'app\CsProfile\CsPane.xaml.cs',
     'app\CsProfile\CsSetup.cs',
+    'app\OsuProfile\OsuJudgements.cs',
     'app\OsuProfile\OsuPane.Ui.cs',
     'app\OsuProfile\OsuPane.xaml',
     'app\OsuProfile\OsuPane.xaml.cs',
@@ -102,9 +103,13 @@ $listing = foreach ($file in $files) {
 }
 $listing | Export-Csv -Encoding utf8 -LiteralPath "$work\source.csv"
 $version = ([xml](Get-Content -Raw -LiteralPath "$src\app\PulseDeck.csproj")).Project.PropertyGroup.Version
-if ($version -notmatch '^(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid version.' }
-$releaseName = "PulseDeck-$($Matches[1])-win-x64.zip"
-[IO.File]::Copy("$PSScriptRoot\readme.ru.txt","$dest\Прочитай.txt")
+if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') { throw 'Invalid version.' }
+$releaseName = "PulseDeck-$($version)-win-x64.zip"
+$readme = Get-Content -Raw -Encoding utf8 -LiteralPath "$PSScriptRoot\readme.ru.txt"
+if (!$readme.StartsWith("PulseDeck   $version   |   Windows x64",[StringComparison]::Ordinal)) {
+    throw 'The packaged readme is for another version.'
+}
+[IO.File]::WriteAllText("$dest\Прочитай.txt",$readme,[Text.UTF8Encoding]::new($true))
 [void][IO.Directory]::CreateDirectory("$work\temp")
 '<configuration><packageSources><clear/></packageSources></configuration>' |
     Set-Content -LiteralPath "$work\offline.config" -Encoding utf8

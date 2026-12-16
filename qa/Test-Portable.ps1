@@ -5,6 +5,7 @@ param(
  [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
  [Parameter(Mandatory)][string]$ExtractedRoot,
  [switch]$Integrated,
+ [switch]$VerifyNewRulesets,
  [switch]$Smoke
 )
 Set-StrictMode -Version Latest
@@ -58,6 +59,7 @@ if($Integrated){
    'CsProfile/CsGsi.cs','CsProfile/CsPane.Ui.cs','CsProfile/CsPane.xaml','CsProfile/CsPane.xaml.cs','CsProfile/CsSetup.cs',
    'OsuProfile/OsuPane.Ui.cs','OsuProfile/OsuPane.xaml','OsuProfile/OsuPane.xaml.cs',
    'Session/LegacyGuard.cs','Session/ProfileRegistry.cs','Session/ProfileSessionHost.cs')
+ if($VerifyNewRulesets){$source+='OsuProfile/OsuJudgements.cs'}
  foreach($item in $source){$wanted+="Info/src/app/$item"}
 }
 $seen=@{}

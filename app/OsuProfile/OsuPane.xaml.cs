@@ -42,6 +42,10 @@ public partial class OsuPane:UserControl {
     Func<double,Task>? send;
     CancellationTokenSource? cancel;
     int a,b;
+    int motorMode=-1, displayedMode=-1;
+    bool diagnosticsOnly;
+    string? displayedMapKey;
+    double displayedGameTime;
     public OsuPane(bool preview){
         this.preview=preview;
         InitializeComponent();
@@ -154,7 +158,9 @@ public partial class OsuPane:UserControl {
                 try{
                     j=JsonNode.Parse(await http.GetStringAsync("http://127.0.0.1:24050/json/v2",token));
                     if((string?)j?["client"]=="lazer")tosuHeartbeat=Environment.TickCount64;
-                    if(selected!=null && (int?)j?["state"]?["number"]==2 &&
+                    int ruleset=j is JsonObject sample?OsuJudgements.ReadMode(sample["play"]):-1;
+                    if((selected!=null || OsuJudgements.DiagnosticMode(ruleset)) &&
+                        (int?)j?["state"]?["number"]==2 &&
                         (bool?)j?["game"]?["focused"]==true && ForegroundOsu()){
                         // The v2 payload has no replay flag. SC status 8 is Watching, 2 is Playing.
                         var sc=JsonNode.Parse(await http.GetStringAsync("http://127.0.0.1:24050/json/sc",token));
@@ -263,8 +269,10 @@ public partial class OsuPane:UserControl {
     void LockControls(){
         StartBtn.IsEnabled=!closing&&!running&&!scanning&&!stopping&&(available||testing);
         StopBtn.IsEnabled=running;
-        Dry.IsEnabled=Bad.IsEnabled=Good.IsEnabled=!closing&&!running&&!scanning&&!stopping;
-        Scan.IsEnabled=Dry.IsEnabled&&activated&&!preview&&!retiredUnverified;
+        Dry.IsEnabled=!closing&&!running&&!scanning&&!stopping;
+        Bad.IsEnabled=Good.IsEnabled=Dry.IsEnabled&&!diagnosticsOnly;
+        Power.IsEnabled=Duration.IsEnabled=!closing&&!diagnosticsOnly;
+        Scan.IsEnabled=Good.IsEnabled&&activated&&!preview&&!retiredUnverified;
         Devices.IsEnabled=Scan.IsEnabled&&Devices.Items.Count>0;
         Labels();
     }
@@ -306,7 +314,7 @@ public partial class OsuPane:UserControl {
         });
     }
     async void Find(object s,RoutedEventArgs e){
-        if(!activated||preview||scanning||running||stopping||closing||retiredUnverified)return;
+        if(!activated||preview||diagnosticsOnly||scanning||running||stopping||closing||retiredUnverified)return;
         await (scanTask=FindCore(life.Token));
     }
     async Task FindCore(CancellationToken token){
@@ -338,7 +346,12 @@ public partial class OsuPane:UserControl {
     }
     void StartRun(object s,RoutedEventArgs e){
         if(closing||(!available&&!testing)||running||stopping||scanning||!pulse.IsCompleted)return;
-        send=null;selected=null;activeDevice=null;
+        if(diagnosticsOnly && Dry.IsChecked!=true){
+            Dry.IsChecked=true;
+            Footer.Text="Этот режим доступен только для проверки без вибрации.";
+            return;
+        }
+        send=null;selected=null;activeDevice=null;motorMode=-1;displayedMode=-1;
         activePlaySeen=false;activeOsuFrame=0;tosuHeartbeat=0;
         long generation=++armEpoch;
         if(Dry.IsChecked!=true){
@@ -353,7 +366,8 @@ public partial class OsuPane:UserControl {
             send=async x=>{
                 if(!ReferenceEquals(c,client)||!ReferenceEquals(d,activeDevice)||!ConnectedToSelection()
                     ||(x>0&&(!running||closing||stopping||wasPaused||Dry.IsChecked==true||
-                        generation!=armEpoch||!activePlaySeen||Environment.TickCount64-activeOsuFrame>=650||
+                        generation!=armEpoch||!activePlaySeen||!OsuJudgements.SupportsMotor(motorMode)||
+                        Environment.TickCount64-activeOsuFrame>=650||
                         LegacyConflict()||!ForegroundOsu())))
                     throw new IOException("Сеанс устройства завершён.");
                 if(!double.IsFinite(x)||x<0)throw new IOException("Некорректная сила вибрации.");
@@ -381,7 +395,7 @@ public partial class OsuPane:UserControl {
     }
     Task StopRun()=>stopping?stopTask:(stopTask=DrainRun());
     async Task DrainRun(){
-        running=false;stopping=true;++armEpoch;activePlaySeen=false;activeOsuFrame=0;
+        running=false;stopping=true;++armEpoch;activePlaySeen=false;activeOsuFrame=0;motorMode=-1;
         cancel?.Cancel();LockControls();last=null;
         Footer.Text="Остановлено. Последние счётчики сохранены в окне.";
         outputReason="Остановлено";
@@ -453,7 +467,7 @@ public partial class OsuPane:UserControl {
     }
     void ResetTracking(){
         SuspendOutput();
-        last=null;clock=null;mapKey=null;resumeBaseline=false;
+        last=null;clock=null;mapKey=null;resumeBaseline=false;motorMode=-1;
         lowHpWithNoFail=false;lowHpMovingSamples=0;
     }
     static bool HasNoFail(JsonNode? p){
@@ -476,18 +490,45 @@ public partial class OsuPane:UserControl {
         return true;
     }
 
-    void UpdateGame(JsonNode? j,int? scStatus=null){
-        if(running && selected!=null && !ConnectedToSelection())FaultDevice();
+    void ObserveRuleset(bool playing,int mode){
+        bool dryOnly=playing&&!OsuJudgements.SupportsMotor(mode);
+        if(dryOnly && running && selected!=null){
+            // Revoke prior manual consent, even if the previous Play sample was not yet confirmed.
+            // StopRun cancels immediately and drains only the older in-flight pulse.
+            Dry.IsChecked=true;
+            _=StopRun();
+            Note.Text="Вибрация отключена при смене режима.";
+            Footer.Text="В этом режиме можно запустить только проверку без вибрации.";
+        }
+        if(dryOnly!=diagnosticsOnly){
+            diagnosticsOnly=dryOnly;
+            if(dryOnly)Dry.IsChecked=true;
+            LockControls();
+        }
+        Mode.Text=playing?mode switch{3=>"osu!mania",2=>"osu!catch",1=>"osu!taiko",0=>"osu!standard",_=>"Другой режим"}:"Ожидание режима";
+        HitCaption.Text=playing && mode==2?"Фрукты и капли":"Попадания";
+        MissCaption.Text=playing && mode==2?"Промахи фруктов":"Промахи";
+        ModeDetail.Text=!dryOnly?"":mode switch{
+            1=>"Только проверка · обычные ноты, без барабанных дробей и бонусов.",
+            2=>"Только проверка · фрукты и крупные капли. Пропущенные крупные капли tosu не передаёт.",
+            _=>"Режим не подтверждён · вибрация отключена."
+        };
+        ModeDetail.Visibility=dryOnly?Visibility.Visible:Visibility.Collapsed;
+    }
 
+    void UpdateGame(JsonNode? j,int? scStatus=null){
+        motorMode=-1;
         bool ready=(string?)j?["client"]=="lazer";
         int? state=(int?)j?["state"]?["number"];
-        var p=j?["play"];var h=p?["hits"];
-        int m=(int?)p?["mode"]?["number"]??-1;
+        var p=j?["play"];
+        int m=OsuJudgements.ReadMode(p);
         bool playing=ready&&state==2;
-        Mode.Text=playing?m switch{3=>"osu!mania",0=>"osu!standard",_=>"Другой режим"}:"mania  /  standard";
-        if(!playing||m is not (0 or 3)||h?["0"]==null){
+        ObserveRuleset(playing,m);
+        if(running && selected!=null && !ConnectedToSelection())FaultDevice();
+        bool diagnostic=OsuJudgements.DiagnosticMode(m);
+        if(!playing || !OsuJudgements.TryRead(p,out _,out int hits,out int miss)){
             ResetTracking();
-            Status.Text=!ready?"Жду lazer и tosu":state!=2?"lazer подключён":"Ожидание карты";
+            Status.Text=!ready?"Жду lazer и tosu":state!=2?"lazer подключён":"Нет точных данных режима";
             if(running)outputReason=Status.Text;
             return;
         }
@@ -503,7 +544,7 @@ public partial class OsuPane:UserControl {
             if(running)outputReason=Status.Text;
             return;
         }
-        if(selected!=null && !IsOwnPlay(j,scStatus)){
+        if((selected!=null || diagnostic) && !IsOwnPlay(j,scStatus)){
             RevokeLive("Личная игра не подтверждена");
             ResetTracking();Status.Text=scStatus==8?"Просмотр реплея":"Личная игра не подтверждена";
             if(running)outputReason=Status.Text;
@@ -516,11 +557,12 @@ public partial class OsuPane:UserControl {
             if(running)outputReason=Status.Text;
             return;
         }
-        int N(string key)=>(int?)h[key]??0;
-        int hits=N("300")+N("100")+N("50")+(m==3?N("geki")+N("katu"):0),miss=N("0");
         var key=map?["checksum"]?.ToJsonString()+":"+map?["id"]?.ToJsonString();
+        if(diagnostic && key==":"){
+            ResetTracking();Status.Text="Карта не подтверждена";return;
+        }
         var now=Environment.TickCount64;
-        if(selected!=null){activePlaySeen=true;activeOsuFrame=now;}
+        if(selected!=null && OsuJudgements.SupportsMotor(m)){activePlaySeen=true;activeOsuFrame=now;motorMode=m;}
         var prev=last;
         bool boundary=prev is {} prior&&(prior.mode!=m||key!=mapKey||t<clock||hits<prior.hits||miss<prior.misses);
         bool moving=clock.HasValue&&t>clock;
@@ -537,13 +579,18 @@ public partial class OsuPane:UserControl {
         // tosu marks lazer as failed at zero HP, even when No Fail keeps the map active.
         // Consume each sample as it arrives; never replay stationary or busy samples.
         mapKey=key;clock=t;last=(m,hits,miss);
-        if(running){a=hits;b=miss;Hits.Text=a.ToString();Miss.Text=b.ToString();}
+        if(running && (!diagnostic||boundary||displayedMode!=m||displayedMapKey!=key||t<displayedGameTime)){
+            a=diagnostic?0:hits;b=diagnostic?0:miss;displayedMode=m;
+            displayedMapKey=key;
+            Hits.Text=a.ToString();Miss.Text=b.ToString();
+        }
+        if(running&&diagnostic)displayedGameTime=t;
         if(running&&!boundary&&!moving&&prev is {} before&&miss>before.misses&&Bad.IsChecked==true){
             stationaryMissSamples++;
             outputReason="Промах без движения карты";
         }
         bool paused=(bool?)j?["game"]?["paused"]==true;
-        if(!moving&&(paused||now-lastMotion>=350)){
+        if((diagnostic&&paused)||(!moving&&(paused||now-lastMotion>=350))){
             SuspendOutput();resumeBaseline=running;Status.Text="Пауза";
             if(running)outputReason=Status.Text;
             return;
@@ -562,7 +609,15 @@ public partial class OsuPane:UserControl {
         }
         // Delayed judgements can land on the first advancing frame after a pause.
         if(resumeBaseline){resumeBaseline=false;return;}
-        if(send==null||!(Good.IsChecked==true?hits>v.hits:miss>v.misses))return;
+        if(diagnostic){
+            int newHits=hits-v.hits,newMisses=miss-v.misses;
+            a=(int)Math.Min(int.MaxValue,(long)a+newHits);
+            b=(int)Math.Min(int.MaxValue,(long)b+newMisses);
+            Hits.Text=a.ToString();Miss.Text=b.ToString();
+            if(newHits>0 || newMisses>0)outputReason=$"Проверка без вибрации: +{newHits} попад., +{newMisses} пром.";
+            return;
+        }
+        if(!OsuJudgements.SupportsMotor(m)||send==null||!(Good.IsChecked==true?hits>v.hits:miss>v.misses))return;
         if(!pulse.IsCompleted){
             if(Bad.IsChecked==true)busyMissSamples++;
             outputReason="Предыдущий импульс ещё идёт";
@@ -635,8 +690,83 @@ public partial class OsuPane:UserControl {
         UpdateGame(nf);await pulse;
         if(noFailCommands.Count!=8 || Status.Text!="Карта не пройдена")
             throw new Exception("Regular failure not rejected.");
-        await StopRun();Dry.IsChecked=true;testing=false;
+        await StopRun();
+        await CheckDiagnosticModes();
+        Dry.IsChecked=true;testing=false;
         LockControls();
     }
+
+    async Task CheckDiagnosticModes(){
+        Dry.IsChecked=true;
+        StartRun(this,new RoutedEventArgs());
+        var commands=new List<double>();
+        send=x=>{commands.Add(x);return Task.CompletedTask;};
+        var frame=JsonNode.Parse("""{"client":"lazer","profile":{"name":"tester"},"beatmap":{"id":42,"checksum":"t","mode":{"number":0},"time":{"live":100}},"game":{"focused":true,"paused":false},"state":{"number":2},"play":{"playerName":"tester","mode":{"number":1},"failed":false,"mods":{"array":[]},"hits":{"300":10,"100":2,"0":1,"largeTickHits":5,"smallTickHits":40,"50":4,"katu":9}}}""")!;
+        var play=frame["play"]!;var hits=play["hits"]!;var time=frame["beatmap"]!["time"]!;var game=frame["game"]!;
+        void Frame(int ms,int? sc=2){time["live"]=ms;UpdateGame(frame,sc);}
+        void Verify(bool ok,string name){if(!ok)throw new Exception("Dry diagnostic: "+name);}
+        Frame(100);
+        Verify(a==0&&b==0&&diagnosticsOnly&&Mode.Text=="osu!taiko"&&!Good.IsEnabled&&!Scan.IsEnabled,"converted Taiko baseline");
+        hits["largeTickHits"]=25;hits["smallTickHits"]=80;hits["50"]=25;play["score"]=1000000;Frame(200);
+        Verify(a==0&&b==0,"Taiko bonus and roll exclusion");
+        hits["300"]=11;hits["100"]=4;hits["0"]=2;Frame(300);
+        Verify(a==3&&b==1,"Taiko Great Ok Miss");
+        game["paused"]=true;hits["300"]=18;hits["0"]=9;Frame(350);
+        Verify(a==3&&b==1&&Status.Text=="Пауза","paused moving sample does not count");
+        game["paused"]=false;hits["300"]=22;hits["0"]=10;Frame(400);
+        Verify(a==3&&b==1,"resume baseline");
+        hits["100"]=5;Frame(500);
+        Verify(a==4&&b==1,"first actual post-resume judgement");
+        play["mods"]!["array"]=JsonNode.Parse("""[{"acronym":"NF"}]""");play["failed"]=true;
+        hits["0"]=11;Frame(600);
+        Verify(a==4&&b==1,"No Fail zero HP boundary");
+        hits["0"]=12;Frame(700);
+        Verify(a==4&&b==2,"No Fail continued misses");
+        hits["0"]=25;Frame(800,8);
+        Verify(a==4&&b==2&&Status.Text=="Просмотр реплея","replay rejected");
+        hits["0"]=30;play["playerName"]="spectator";Frame(900);
+        Verify(a==4&&b==2,"spectator rejected");
+        play["playerName"]="tester";Frame(910,null);
+        Verify(a==4&&b==2,"unknown role rejected");
+        play["mode"]!["number"]=2;frame["beatmap"]!["checksum"]="c";
+        hits["300"]=0;hits["largeTickHits"]=0;hits["0"]=0;Frame(100);
+        Verify(a==0&&b==0&&Mode.Text=="osu!catch"&&MissCaption.Text=="Промахи фруктов","converted Catch baseline");
+        hits["300"]=2;hits["largeTickHits"]=3;hits["0"]=1;hits["largeTickMisses"]=9;hits["100"]=10;
+        hits["smallTickHits"]=199;hits["50"]=100;hits["katu"]=200;hits["smallBonus"]=400;Frame(200);
+        Verify(a==5&&b==1,"Catch fruit+large droplet catches and fruit-only misses");
+        hits.AsObject().Remove("largeTickHits");hits["300"]=6;Frame(300);
+        Verify(a==5&&b==1&&Status.Text=="Нет точных данных режима","missing Catch field fails closed");
+        hits["largeTickHits"]=42;Frame(400);
+        Verify(a==5&&b==1,"recovered telemetry does not replay");
+        hits["largeTickHits"]=0;hits["300"]=0;hits["0"]=0;Frame(100);
+        Verify(a==0&&b==0,"restart resets counters");
+        hits["largeTickHits"]=-1;
+        Verify(!OsuJudgements.TryRead(play,out _,out _,out _),"negative count");
+        hits["largeTickHits"]="4";
+        Verify(!OsuJudgements.TryRead(play,out _,out _,out _),"quoted count");
+        hits["largeTickHits"]=int.MaxValue;hits["300"]=1;
+        Verify(!OsuJudgements.TryRead(play,out _,out _,out _),"overflow");
+        await pulse;
+        Verify(commands.Count==0,"no acknowledgments or positive fake commands in Taiko/Catch");
+        await StopRun();
+        foreach(int nextMode in new[]{1,2,-1}){
+            ObserveRuleset(false,-1);
+            Dry.IsChecked=true;
+            StartRun(this,new RoutedEventArgs());
+            var held=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            // Model a pending old output slot with a fake task; the SDK remains disconnected.
+            selected=77;pulse=held.Task;
+            var oldCancel=cancel!;
+            play["mode"]!["number"]=nextMode;
+            Frame(500);
+            Verify(!running&&stopping&&Dry.IsChecked==true&&oldCancel.IsCancellationRequested,
+                "mode transition revokes even pre-focus arm "+nextMode);
+            held.SetResult();
+            await stopTask;
+            Verify(selected==null&&!stopping&&!running,"mode transition drains older pulse");
+        }
+        ObserveRuleset(false,-1);
+    }
 }
+
 

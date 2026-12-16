@@ -134,6 +134,7 @@ static class EmbeddedChecks
         }
         foreach(var old in previous) Inert(old,true);
         await OfflineTraces();
+        await OsuRuleChecks.Run();
         Check(traffic.Count == 0, "Unexpected network events");
         Console.WriteLine("PASS 1 hidden shell, 5 distinct panes, no telemetry or network events");
     }

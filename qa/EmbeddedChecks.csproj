@@ -11,6 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="EmbeddedChecks.cs" />
+    <Compile Include="OsuRuleChecks.cs" />
     <ProjectReference Include="../app/PulseDeck.csproj" />
   </ItemGroup>
 </Project>

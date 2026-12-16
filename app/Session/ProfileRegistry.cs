@@ -20,7 +20,7 @@ public static class ProfileRegistry
     public static IReadOnlyList<GameProfile> Profiles { get; } =
         new ReadOnlyCollection<GameProfile>(new GameProfile[]
         {
-            Bind("osu", "osu!lazer", "Попадания и промахи · mania / standard", "#FC7CBC",
+            Bind("osu", "osu!lazer", "standard / mania\nTaiko / Catch · без вибрации", "#FC7CBC",
                 preview => new OsuPane(preview), pane => pane.ActivateAsync(),
                 pane => pane.StopAsync(), pane => pane.DisarmAsync()),
             Bind("cs2", "Counter-Strike 2", "Урон и разные ритмы смерти", "#FFB263",
