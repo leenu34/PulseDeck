@@ -56,6 +56,7 @@ public partial class OsuPane:UserControl {
         focusWatch.Tick+=(_,_)=>CheckFocus();
         PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Escape){e.Handled=true;Halt(this,e);}};
         if(preview)SettingsHint.Text="Настройки в предварительном просмотре не меняются.";
+        ToolTipService.SetShowOnDisabled(Scan,true);
         LockControls();
     }
 
@@ -67,6 +68,7 @@ public partial class OsuPane:UserControl {
 
     async Task ActivateCore(){
         activated=true;
+        LockControls();
         BeginUi();
         Status.Text="Проверка tosu…";
         try{
@@ -288,13 +290,22 @@ public partial class OsuPane:UserControl {
         PowerLabel.Text=$"{Power.Value:0} %";TimeLabel.Text=$"{Duration.Value:0} мс";
         StartBtn.Content=running?"Запущено":Dry.IsChecked==true?"Начать проверку":"Включить вибрацию";
     }
+    // Discovery is an explicit no-output action. It does not depend on either
+    // the tosu state or authorization to emit a positive motor command.
+    bool CanFindDevice() => activated&&!preview&&!closing&&!running&&!scanning&&!stopping&&
+        !retiredUnverified&&!outputUnconfirmed&&pulse.IsCompleted;
+
     void LockControls(){
         StartBtn.IsEnabled=!closing&&!running&&!scanning&&!stopping&&(available||testing);
         StopBtn.IsEnabled=running;
         Dry.IsEnabled=!closing&&!running&&!scanning&&!stopping;
         Bad.IsEnabled=Good.IsEnabled=Dry.IsEnabled&&!diagnosticsOnly;
         Power.IsEnabled=Duration.IsEnabled=!closing&&!diagnosticsOnly;
-        Scan.IsEnabled=Good.IsEnabled&&activated&&!preview&&!retiredUnverified;
+        Scan.IsEnabled=CanFindDevice();
+        Scan.ToolTip=Scan.IsEnabled?"Подключает Intiface, не включая вибрацию.":
+            retiredUnverified||outputUnconfirmed?"Остановка не подтверждена. Проверь устройство и перезапусти PulseDeck.":
+            running||stopping||!pulse.IsCompleted?"Сначала останови текущую проверку или вибрацию.":
+            scanning?"Идёт поиск устройства.":"Поиск доступен в открытом профиле.";
         Devices.IsEnabled=Scan.IsEnabled&&Devices.Items.Count>0;
         Labels();
     }
@@ -336,7 +347,8 @@ public partial class OsuPane:UserControl {
         });
     }
     async void Find(object s,RoutedEventArgs e){
-        if(!activated||preview||diagnosticsOnly||scanning||running||stopping||closing||retiredUnverified)return;
+        if(!CanFindDevice())return;
+        if(LegacyConflict()){Note.Text="Закрой отдельный LazerLink, прежде чем подключать Intiface.";return;}
         await (scanTask=FindCore(life.Token));
     }
     async Task FindCore(CancellationToken token){
@@ -364,7 +376,11 @@ public partial class OsuPane:UserControl {
             if(Devices.Items.Count==1)Devices.SelectedIndex=0;
             Note.Text=Devices.Items.Count==0?"Нет устройств с вибрацией. Проверь Bluetooth и вкладку Devices.":"Intiface подключён. Проверь выбранное устройство.";
         }catch{Note.Text="Нет связи. Проверь Start Engine и порт 12345.";await Disconnect();}
-        finally{scanning=false;LockControls();}
+        finally{
+            scanning=false;
+            if(retiredUnverified)Note.Text="Не удалось завершить прежнее подключение. Перезапусти PulseDeck.";
+            LockControls();
+        }
     }
     void StartRun(object s,RoutedEventArgs e){
         if(closing||(!available&&!testing)||running||stopping||scanning||!pulse.IsCompleted)return;
@@ -536,12 +552,12 @@ public partial class OsuPane:UserControl {
         Mode.Text=playing?mode switch{3=>"osu!mania",2=>"osu!catch",1=>"osu!taiko",0=>"osu!standard",_=>"Другой режим"}:"Ожидание режима";
         HitCaption.Text=playing && mode==2?"Фрукты и капли":"Попадания";
         MissCaption.Text=playing && mode==2?"Промахи фруктов":"Промахи";
-        ModeDetail.Text=!dryOnly?"":mode switch{
+        ModeDetail.Text=!playing?"«Найти» работает без карты. Поиск не включает вибрацию.":!dryOnly?"":mode switch{
             1=>"Только проверка · обычные ноты, без барабанных дробей и бонусов.",
             2=>"Только проверка · фрукты и крупные капли. Пропущенные крупные капли tosu не передаёт.",
             _=>"Режим не подтверждён · вибрация отключена."
         };
-        ModeDetail.Visibility=dryOnly?Visibility.Visible:Visibility.Collapsed;
+        ModeDetail.Visibility=dryOnly||!playing?Visibility.Visible:Visibility.Collapsed;
     }
 
     void UpdateGame(JsonNode? j,int? scStatus=null){

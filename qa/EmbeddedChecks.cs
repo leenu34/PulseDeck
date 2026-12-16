@@ -133,6 +133,7 @@ static class EmbeddedChecks
             Console.WriteLine($"PASS {id}: embedded, dry, stop, detach, idempotent retirement");
         }
         foreach(var old in previous) Inert(old,true);
+        await DiscoveryChecks.Run();
         await OfflineTraces();
         await OsuRuleChecks.Run();
         Check(traffic.Count == 0, "Unexpected network events");
