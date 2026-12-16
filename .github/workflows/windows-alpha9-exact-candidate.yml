@@ -1,7 +1,7 @@
 name: QA pack exact Alpha 9 without publishing
 on:
   push:
-    branches: [check/alpha9-exact-candidate]
+    branches: [check/alpha9-exact-candidate2]
 permissions:
   contents: read
 jobs:
@@ -271,11 +271,30 @@ jobs:
           $zip = 'release/alpha9-gnu-proof/PulseDeck-0.1.0-alpha.9-win-x64.zip'
           ./tools/Pack.ps1 -VerifyOnly -InputZip $zip -EmbeddedSealDirectory $seal -EmbeddedSealManifestSha256 $sealHash
           $newSha = (Get-FileHash -LiteralPath $zip).Hash
-          ./tools/Test-ReleaseUpdate.ps1 -OldZip $baseline -OldVersion '0.1.0-alpha.8' -OldSHA256 $oldSha -NewZip $zip -NewVersion '0.1.0-alpha.9' -NewSHA256 $newSha
+          # Alpha 8 never had OTA enabled. Its pinned legacy README member has
+          # a locale-sensitive name. Create a test-only old installation input
+          # without the README, preserving the original EXE and all other bytes.
+          $oldFixtureDir = New-Item -ItemType Directory -Path 'release/alpha8-ota-fixture'
+          $oldFixture = Join-Path $oldFixtureDir.FullName 'PulseDeck-0.1.0-alpha.8-win-x64.zip'
+          $older = [IO.Compression.ZipFile]::OpenRead($baseline)
+          $testArchive = [IO.Compression.ZipFile]::Open($oldFixture,[IO.Compression.ZipArchiveMode]::Create,[Text.Encoding]::UTF8)
+          try {
+            $readme = @($older.Entries | Where-Object { $_.FullName -cmatch '^PulseDeck/[^/\\]+\.txt$' -and $_.Length -gt 0 -and $_.Length -lt 128KB })
+            if ($readme.Count -ne 1 -or $older.Entries.Count -ne 31) { throw 'Unexpected pinned legacy ZIP members' }
+            foreach($oldEntry in $older.Entries) {
+              if ($oldEntry -eq $readme[0]) { continue }
+              if ($oldEntry.FullName -cnotmatch '^PulseDeck/[A-Za-z0-9._/-]+$' -or $oldEntry.FullName -match '(?:^|/)\.{1,2}(?:/|$)') { throw 'Unexpected path in fixture source' }
+              $newEntry = $testArchive.CreateEntry($oldEntry.FullName,[IO.Compression.CompressionLevel]::Optimal)
+              $from = $oldEntry.Open()
+              try { $to = $newEntry.Open(); try { $from.CopyTo($to) } finally { $to.Dispose() } } finally { $from.Dispose() }
+            }
+          } finally { $testArchive.Dispose(); $older.Dispose() }
+          $oldFixtureSha = (Get-FileHash -LiteralPath $oldFixture).Hash
+          ./tools/Test-ReleaseUpdate.ps1 -OldZip $oldFixture -OldVersion '0.1.0-alpha.8' -OldSHA256 $oldFixtureSha -NewZip $zip -NewVersion '0.1.0-alpha.9' -NewSHA256 $newSha
           [pscustomobject]@{
             schema=1; sha=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; zipSha256=$newSha; zipBytes=(Get-Item -LiteralPath $zip).Length
             engineSha256=$j.engineSha256; sameRunEvidenceSha256=$stateHash; sealSha256=$sealHash; noticeSha256=$noticeHash
-            readmeIsQa=$true; offlineStageVerified=$true; releaseOtaCompiled=$true; signed=$false; publishable=$false
+            readmeIsQa=$true; oldQaFixtureWithoutLegacyReadme=$true; offlineStageVerified=$true; releaseOtaCompiled=$true; signed=$false; publishable=$false
           } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'exact-candidate-qa.json') -Encoding utf8
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
