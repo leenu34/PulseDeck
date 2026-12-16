@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+.cache/
+*.pem
+*.pfx
+*.key
+*.zip
+*.sig
+*.part
+*.token
