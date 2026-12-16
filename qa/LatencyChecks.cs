@@ -150,16 +150,16 @@ static class LatencyChecks
         JsonObject v2=JsonNode.Parse("""
             {"client":"lazer","state":{"number":2},"profile":{"name":"tester"},
              "beatmap":{"id":42,"checksum":"sample","time":{"live":1200}},
-             "play":{"playerName":"tester","mode":{"number":3},"score":888,"combo":{"current":7}}}
+             "play":{"playerName":"tester","mode":{"number":3},"score":888,"combo":{"current":7},"mods":{"array":[],"name":"","number":0}}}
             """)!.AsObject();
         JsonObject sc=JsonNode.Parse("""
             {"username":"tester","banchoUsername":"tester","status":2,"rawStatus":2,"time":1.2,
-             "mapid":42,"md5":"sample","mode":3,"score":888,"combo":7}
+             "mapid":42,"md5":"sample","mode":3,"score":888,"combo":7,"mods":"","modsEnum":0}
             """)!.AsObject();
         string? Compare(JsonObject? candidate)=>pair.Invoke(null,new object?[]{v2,candidate})?.ToString();
         Check(Compare(sc)=="Confirmed","valid same source snapshot lost");
         foreach(var (key,value,needs) in new (string,JsonNode,string)[]{
-            ("status",8,"Rejected"),("rawStatus",7,"Rejected"),("username","observer","Rejected"),
+            ("status",8,Osu.Assembly.GetType("PulseDeck.OsuProfile.OsuPlayback")==null?"Rejected":"Confirmed"),("rawStatus",7,"Rejected"),("username","observer","Rejected"),
             ("banchoUsername","observer","Rejected"),("mapid",43,"Transition"),
             ("md5","other","Transition"),("mode",2,"Transition"),("time",1.3,"Transition"),
             ("score",889,"Transition"),("combo",8,"Transition")})

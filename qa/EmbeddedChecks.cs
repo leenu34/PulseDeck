@@ -140,6 +140,7 @@ static class EmbeddedChecks
         await OfflineTraces();
         await OsuRuleChecks.Run();
         await PowerChecks.Run();
+        await PlaybackChecks.Run();
         Check(traffic.OtherTraffic==0 && traffic.HttpRequests==syntheticHttp,"Unexpected network or DNS events");
         Console.WriteLine($"PASS 1 hidden shell, 5 distinct panes, {syntheticHttp} HTTP fixture calls but no live sockets or DNS");
     }

@@ -27,11 +27,11 @@ static class ReliabilityChecks
          "state":{"number":2,"name":"play"},"profile":{"name":"Fixture"},
          "beatmap":{"id":424242,"checksum":"fixture_only_not_a_map_hash","time":{"live":19804},"mode":{"number":0}},
          "play":{"playerName":"Fixture","mode":{"number":3},"score":231654.0,"combo":{"current":116},
-         "mods":{"array":[]},"hits":{"300":115,"100":1,"50":0,"0":0,"geki":50,"katu":3}}}
+         "mods":{"array":[],"name":"","number":0,"checksum":""},"hits":{"300":115,"100":1,"50":0,"0":0,"geki":50,"katu":3}}}
         """)!.AsObject();
     static JsonObject Sc()=>JsonNode.Parse("""
         {"username":"Fixture","banchoUsername":"Fixture","status":2,"rawStatus":2,"mapid":424242,
-         "md5":"fixture_only_not_a_map_hash","mode":3,"time":19.804,"score":231654.0,"combo":116}
+         "md5":"fixture_only_not_a_map_hash","mode":3,"mods":"","modsEnum":0,"time":19.804,"score":231654.0,"combo":116}
         """)!.AsObject();
     sealed class FakeTosu : HttpMessageHandler
     {
@@ -202,11 +202,11 @@ static class ReliabilityChecks
     internal static async Task<int> Run()
     {
         await ScFixture("paired V2+SC through sandboxed mock transport",Sc(),new[]{"Confirmed"},2);
-        var replay=Sc(); replay["status"]=8;
+        var replay=Sc(); replay["status"]=8; replay["username"]="fixture_foreign_replay";
         var loadingV2=V2(); loadingV2["play"]!["playerName"]="";
         var loadingSc=Sc(); loadingSc["username"]="";loadingSc["mode"]=0;
         await ScFixture("map loading with empty player slots is not own play",loadingSc,new[]{"Transition","Rejected"},2,v2:loadingV2);
-        await ScFixture("own replay cannot arm",replay,new[]{"Rejected"},8);
+        await ScFixture("foreign replay cannot arm",replay,new[]{"Rejected"},8);
         var spectator=Sc(); spectator["username"]="SpectatorSource";
         await ScFixture("spectator switch cannot arm",spectator,new[]{"Rejected"},2);
         var foreign=Sc(); foreign["md5"]="other_map";

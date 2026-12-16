@@ -204,7 +204,7 @@ public partial class MainWindow : Window
             card.Dot.Fill=!available?Amber:Green;
         }
         bool osu=selected?.GameId=="osu", cs=selected?.GameId=="cs2", ready=selected!=null&&(!osu||osuAvailable);
-        VersionTag.Text="ALPHA 07";
+        VersionTag.Text="ALPHA 08";
         ModuleTitle.Text=selected?.Title??"Нет профиля";
         ModuleInfo.Text=osu?(osuAvailable?"tosu запускается в фоне":"Распакуй папку games/osu/tosu"):cs?"Урон и три ритма для смерти":"Встроенный игровой профиль";
         ModuleInfo.Foreground=ready?Gray:Amber;

@@ -13,7 +13,7 @@ internal enum OsuPair { NotNeeded, Confirmed, Transition, Rejected }
 
 internal readonly record struct OsuSample(
     JsonNode? Frame, OsuPair Pair, int? ScStatus, long Receipt,
-    double ReadMs, double PairMs, bool Unavailable);
+    double ReadMs, double PairMs, bool Unavailable,OsuPlaybackContext? Playback=null);
 
 internal static class OsuPolling
 {
@@ -31,31 +31,38 @@ internal static class OsuPolling
     // V2 and StreamCompanion are separate requests, and separate websocket
     // feeds have independent 100ms timers. Only matching snapshots can drive output.
     internal static OsuPair Pair(JsonNode? frame,JsonNode? companion)
-        => Pair(frame,companion,out _);
+        => Pair(frame,companion,out _,out _);
 
-    private static OsuPair Pair(JsonNode? frame,JsonNode? companion,out bool crossedTick)
+    private static OsuPair Pair(JsonNode? frame,JsonNode? companion,out bool crossedTick,out OsuPlaybackContext? playback)
     {
         crossedTick=false;
+        playback=null;
         if (frame is not JsonObject v || v["play"] is not JsonObject p ||
             v["profile"] is not JsonObject profile || v["beatmap"] is not JsonObject map ||
             v["state"] is not JsonObject state || companion is not JsonObject sig ||
             !Text(v,"client","lazer") || !Int(state,"number",out int raw) || raw!=2 ||
             !Int(sig,"rawStatus",out int scRaw) || scRaw!=2 ||
-            !Int(sig,"status",out int status) || status!=2 ||
-            !Name(p,"playerName",profile,"name") || !Name(sig,"username",sig,"banchoUsername") ||
-            !Name(sig,"username",p,"playerName"))
+            !Int(sig,"status",out int status) || status is not (2 or 8) ||
+            !Int(map,"id",out int id) || map["checksum"] is not JsonValue digest ||
+            !digest.TryGetValue<string>(out string? checksum) || string.IsNullOrWhiteSpace(checksum))
+            return OsuPair.Rejected;
+
+        int vMode=OsuJudgements.ReadMode(p);
+        if(vMode is <0 or >3 ||
+            !OsuPlayback.TryDescribe(v,p,profile,sig,status,vMode,id,checksum,out var described))
             return OsuPair.Rejected;
 
         if (!Int(sig,"mode",out int mode) || mode is <0 or >3 ||
             !Name(map,"checksum",sig,"md5") ||
-            !Int(map,"id",out int id) || !Int(sig,"mapid",out int scId) ||
+            !Int(sig,"mapid",out int scId) ||
             map["time"] is not JsonObject mapTime || !Number(mapTime,"live",out double live) ||
             !Number(sig,"time",out double seconds) || p["combo"] is not JsonObject combo ||
             !Number(p,"score",out double score) || !Number(sig,"score",out double scScore) ||
             !Int(combo,"current",out int current) || !Int(sig,"combo",out int scCombo))
             return OsuPair.Transition;
-        if (mode!=OsuJudgements.ReadMode(p) || id!=scId || score!=scScore || current!=scCombo)
+        if (mode!=vMode || id!=scId || score!=scScore || current!=scCombo)
             return OsuPair.Transition;
+        playback=described;
         double delta=seconds*1000-live;
         if(!double.IsFinite(delta)||Math.Abs(delta)>0.01)
         {
@@ -103,6 +110,7 @@ internal static class OsuPolling
         JsonNode? frame=null;
         bool required=false;
         double readMs=0,pairMs=0;
+        OsuPlaybackContext? retryContext=null;
         try
         {
             for(int attempt=0;;attempt++)
@@ -123,21 +131,25 @@ internal static class OsuPolling
                 long second=Stopwatch.GetTimestamp();
                 string other=await http.GetStringAsync(sc,limit.Token).ConfigureAwait(false);
                 var companion=JsonNode.Parse(other);
-                var pair=Pair(frame,companion,out bool crossedTick);
+                var pair=Pair(frame,companion,out bool crossedTick,out var playback);
                 bool fresh=IsFresh(receipt);
                 pairMs+=Stopwatch.GetElapsedTime(second).TotalMilliseconds;
                 bool notPaused=frame is JsonObject seen && seen["game"] is JsonObject playable &&
                     playable["paused"] is JsonValue pause && pause.TryGetValue<bool>(out bool isPaused) && !isPaused;
                 if(attempt==0 && fresh && crossedTick && notPaused && !limit.IsCancellationRequested &&
                     Stopwatch.GetElapsedTime(started).TotalMilliseconds<(active?75:150) &&
-                    (stillCurrent?.Invoke()??true))
-                    continue; // Immediate full re-read, inside the original absolute request deadline.
+                    (stillCurrent?.Invoke()??true)){
+                    retryContext=playback;
+                    continue; // Full re-read; the source and user context still may not change.
+                }
                 bool current=attempt==0 || stillCurrent?.Invoke()!=false;
                 if(!fresh || !current || limit.IsCancellationRequested ||
                     Stopwatch.GetElapsedTime(started).TotalMilliseconds>budget)
                     pair=OsuPair.Transition;
+                else if(attempt!=0&&pair==OsuPair.Confirmed&&retryContext!=playback)
+                    pair=OsuPair.Rejected;
                 return new(frame,pair,companion is JsonObject sig && Int(sig,"status",out int status)?status:null,
-                    receipt,readMs,pairMs,false);
+                    receipt,readMs,pairMs,false,pair==OsuPair.Confirmed?playback:null);
             }
         }
         catch(Exception ex) when(ex is HttpRequestException or JsonException or OperationCanceledException)

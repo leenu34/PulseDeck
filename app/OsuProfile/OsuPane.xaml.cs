@@ -48,6 +48,13 @@ public partial class OsuPane:UserControl {
     bool diagnosticsOnly;
     string? displayedMapKey;
     double displayedGameTime;
+    long observedLazerAt,playbackObservedAt;
+    bool armObservedScene,sceneSawLocalMenu,sceneSupportsPlayback;
+    int lastScenePhase=-1;
+    (int hits,int misses)? playbackCounters;
+    OsuPlaybackSource? armedSource;
+    OsuPlaybackContext? currentPlayback,authorizedPlayback;
+    double authorizedPlaybackTime;
     bool highPowerAllowed,changingPowerPolicy;
     int normalPower=20,powerBeforeBoost=20;
     public OsuPane(bool preview){
@@ -133,8 +140,9 @@ public partial class OsuPane:UserControl {
         else if(Environment.TickCount64-tosuHeartbeat>=650)RevokeLive("Нет свежих данных tosu");
     }
 
-    void RevokeLive(string reason){
-        if(!running||selected==null||!activePlaySeen)return;
+    void RevokeLive(string reason)=>RevokePlayback(reason,false);
+    void RevokePlayback(string reason,bool includePending){
+        if(!running||selected==null||(!includePending&&!activePlaySeen))return;
         Dry.IsChecked=true;
         _=StopRun();
         Note.Text=reason+". Реакция отключена; включи её снова вручную.";
@@ -183,7 +191,20 @@ public partial class OsuPane:UserControl {
                             (active&&!OsuPolling.IsFresh(started)));
                         if(ready&&!expired&&(!playing||selected==null||sample.Pair==OsuPair.Confirmed))
                             tosuHeartbeat=Environment.TickCount64;
-                        telemetryReceipt=!expired&&sample.Pair==OsuPair.Confirmed?sample.Receipt:0;
+                        if(ready&&!expired&&j?["state"]?["number"] is JsonValue stateValue&&
+                            stateValue.TryGetValue<int>(out int phase)&&phase>=0){
+                            observedLazerAt=Environment.TickCount64;
+                            ObservePlaybackScene(phase);
+                            if(!playing&&selected!=null){
+                                if(authorizedPlayback is { Source: OsuPlaybackSource.LocalReplay or OsuPlaybackSource.Autoplay })
+                                    RevokePlayback("Локальное воспроизведение закончилось",true);
+                                else armObservedScene=true;
+                            }
+                        }
+                        if(observedLazerAt>0&&Environment.TickCount64-observedLazerAt>=650)
+                            ObservePlaybackScene(-1);
+                        currentPlayback=!expired&&sample.Pair==OsuPair.Confirmed?sample.Playback:null;
+                        telemetryReceipt=currentPlayback!=null?sample.Receipt:0;
                         telemetryCycleStart=telemetryReceipt>0?started:0;
                         if(playing&&(expired||sample.Pair==OsuPair.Transition)){
                             ObserveRuleset(true,OsuJudgements.ReadMode(j?["play"]));
@@ -192,7 +213,7 @@ public partial class OsuPane:UserControl {
                             if(running)outputReason="Несовпавшие кадры не повторяются";
                         }else{
                             // No status 2 is passed through for a mismatched account, replay or missing evidence.
-                            int? proof=sample.Pair==OsuPair.Confirmed?2:
+                            int? proof=sample.Pair==OsuPair.Confirmed?sample.ScStatus:
                                 sample.Pair==OsuPair.Rejected && sample.ScStatus==8?8:null;
                             UpdateGame(j,proof);
                         }
@@ -339,6 +360,7 @@ public partial class OsuPane:UserControl {
         Dry.IsEnabled=!closing&&!running&&!scanning&&!stopping;
         Bad.IsEnabled=Good.IsEnabled=Dry.IsEnabled&&!diagnosticsOnly;
         HighPower.IsEnabled=CanChangeHighPower();
+        PlaybackSource.IsEnabled=Dry.IsEnabled&&!diagnosticsOnly;
         Power.IsEnabled=Duration.IsEnabled=!closing&&!diagnosticsOnly;
         Scan.IsEnabled=CanFindDevice();
         Scan.ToolTip=Scan.IsEnabled?"Подключает Intiface, не включая вибрацию.":
@@ -436,6 +458,7 @@ public partial class OsuPane:UserControl {
         activePlaySeen=false;activeOsuFrame=0;tosuHeartbeat=0;
         long generation=++armEpoch;
         telemetryReceipt=telemetryCycleStart=0;latestDispatchMs=latestAckMs=null;
+        currentPlayback=authorizedPlayback=null;armedSource=null;playbackObservedAt=0;playbackCounters=null;
         if(Dry.IsChecked!=true){
             if(preview||retiredUnverified||outputUnconfirmed||LegacyConflict()){
                 Note.Text="Закрой старый профиль LazerLink перед подключением.";return;
@@ -444,12 +467,19 @@ public partial class OsuPane:UserControl {
             var c=client;
             var d=c?.Devices.FirstOrDefault(x=>ReferenceEquals(x,item?.Tag));
             if(d==null||c?.Connected!=true){Note.Text="Нажми «Найти» и выбери устройство.";return;}
+            if(PlaybackSource.SelectedIndex is <0 or >3){
+                Note.Text="Выбери источник для вибрации.";return;
+            }
             selected=d.Index;activeDevice=d;
+            armedSource=(OsuPlaybackSource)PlaybackSource.SelectedIndex;
+            armObservedScene=observedLazerAt>0&&Environment.TickCount64-observedLazerAt<650;
+            SourceHint.Text="Ожидаю подтверждение: "+OsuPlayback.Label(armedSource.Value);
             bool highPowerAtArm=highPowerAllowed&&HighPower.IsChecked==true;
             send=async x=>{
                 if(!ReferenceEquals(c,client)||!ReferenceEquals(d,activeDevice)||!ConnectedToSelection()
                     ||(x>0&&(!running||closing||stopping||wasPaused||Dry.IsChecked==true||
                         generation!=armEpoch||!activePlaySeen||!OsuJudgements.SupportsMotor(motorMode)||
+                        authorizedPlayback==null||currentPlayback!=authorizedPlayback||
                         Environment.TickCount64-activeOsuFrame>=650||!OsuPolling.IsFresh(telemetryReceipt)||
                         !OsuPolling.IsFresh(telemetryCycleStart)||
                         LegacyConflict()||!ForegroundOsu())))
@@ -486,6 +516,8 @@ public partial class OsuPane:UserControl {
     Task StopRun()=>stopping?stopTask:(stopTask=DrainRun());
     async Task DrainRun(){
         running=false;stopping=true;++armEpoch;activePlaySeen=false;activeOsuFrame=0;motorMode=-1;
+        armedSource=null;authorizedPlayback=currentPlayback=null;armObservedScene=false;playbackObservedAt=0;playbackCounters=null;
+        SourceHint.Text="Чтобы сменить источник, останови реакцию и включи её снова.";
         ClearHighPower();
         cancel?.Cancel();LockControls();last=null;
         Footer.Text="Остановлено. Последние счётчики сохранены в окне.";
@@ -608,6 +640,45 @@ public partial class OsuPane:UserControl {
         ModeDetail.Visibility=dryOnly||!playing?Visibility.Visible:Visibility.Collapsed;
     }
 
+    void ObservePlaybackScene(int phase){
+        if(phase==2){
+            if(lastScenePhase!=2)sceneSupportsPlayback=sceneSawLocalMenu;
+            sceneSawLocalMenu=false;
+        }else{
+            // Exact bundled GameState: main menu 0, song select 5, result screen 7.
+            // Multiplayer/lobby and unknown states don't establish local playback provenance.
+            sceneSawLocalMenu=phase is 0 or 5 or 7;
+            sceneSupportsPlayback=false;
+        }
+        lastScenePhase=phase;
+    }
+
+    bool AcceptPlayback(OsuPlaybackContext context,int mode,double gameTime,long receivedAt){
+        if(!OsuJudgements.SupportsMotor(mode)||context.Mode!=mode||context.Source!=armedSource){
+            RevokePlayback("Источник отличается от выбранного",true);
+            return false;
+        }
+        if(!armObservedScene){
+            SourceHint.Text="Сначала дождись данных игры, затем вручную включи реакцию.";
+            return false;
+        }
+        if((context.Source is OsuPlaybackSource.Autoplay or OsuPlaybackSource.LocalReplay)&&!sceneSupportsPlayback){
+            SourceHint.Text="Для локального повтора сначала дождись меню osu!lazer, затем открой запись или Autoplay.";
+            return false;
+        }
+        if(authorizedPlayback is { } previous &&
+            (previous!=context || ((context.Source is OsuPlaybackSource.Autoplay or OsuPlaybackSource.LocalReplay) &&
+                OsuPlayback.IsSeek(authorizedPlaybackTime,gameTime,receivedAt-playbackObservedAt)))){
+            RevokePlayback("Источник, карта или позиция воспроизведения изменились",true);
+            return false;
+        }
+        authorizedPlayback=context;
+        authorizedPlaybackTime=gameTime;
+        playbackObservedAt=receivedAt;
+        SourceHint.Text="Подтверждён источник: "+OsuPlayback.Label(context.Source);
+        return true;
+    }
+
     void UpdateGame(JsonNode? j,int? scStatus=null){
         motorMode=-1;
         bool ready=(string?)j?["client"]=="lazer";
@@ -636,8 +707,8 @@ public partial class OsuPane:UserControl {
             if(running)outputReason=Status.Text;
             return;
         }
-        if((selected!=null || diagnostic) && !IsOwnPlay(j,scStatus)){
-            RevokeLive("Личная игра не подтверждена");
+        if((selected!=null && currentPlayback==null) || (diagnostic && !IsOwnPlay(j,scStatus))){
+            RevokeLive("Источник не подтверждён");
             ResetTracking();Status.Text=scStatus==8?"Повтор или наблюдение — вибрация отключена":"Личная игра не подтверждена";
             if(running)outputReason=Status.Text;
             return;
@@ -654,7 +725,20 @@ public partial class OsuPane:UserControl {
             ResetTracking();Status.Text="Карта не подтверждена";return;
         }
         var now=Environment.TickCount64;
-        if(selected!=null && OsuJudgements.SupportsMotor(m)){activePlaySeen=true;activeOsuFrame=now;motorMode=m;}
+        if(selected!=null){
+            if(currentPlayback is not { } context || !AcceptPlayback(context,m,t,now)){
+                ResetTracking();
+                return;
+            }
+            if((context.Source is OsuPlaybackSource.Autoplay or OsuPlaybackSource.LocalReplay)&&
+                playbackCounters is { } previous && (hits<previous.hits||miss<previous.misses)){
+                RevokePlayback("Счётчики локального воспроизведения вернулись назад",true);
+                ResetTracking();
+                return;
+            }
+            playbackCounters=(hits,miss);
+            activePlaySeen=true;activeOsuFrame=now;motorMode=m;
+        }
         var prev=last;
         bool boundary=prev is {} prior&&(prior.mode!=m||key!=mapKey||t<clock||hits<prior.hits||miss<prior.misses);
         bool moving=clock.HasValue&&t>clock;
@@ -682,7 +766,9 @@ public partial class OsuPane:UserControl {
             outputReason="Промах без движения карты";
         }
         bool paused=(bool?)j?["game"]?["paused"]==true;
-        if((diagnostic&&paused)||(!moving&&(paused||now-lastMotion>=350))){
+        bool controlledPlayback=authorizedPlayback is
+            { Source: OsuPlaybackSource.Autoplay or OsuPlaybackSource.LocalReplay };
+        if(((diagnostic||controlledPlayback)&&paused)||(!moving&&(paused||now-lastMotion>=350))){
             SuspendOutput();resumeBaseline=running;Status.Text="Пауза";
             if(running)outputReason=Status.Text;
             return;
@@ -719,8 +805,8 @@ public partial class OsuPane:UserControl {
         pulse=Pulse(send,cancel!.Token);
     }
     static void CheckPollingPolicy(){
-        var v=JsonNode.Parse("""{"client":"lazer","state":{"number":2},"profile":{"name":"tester"},"play":{"playerName":"tester","mode":{"number":3},"combo":{"current":18},"score":631234},"beatmap":{"id":12,"checksum":"test-map","time":{"live":4567}}}""")!;
-        var sc=JsonNode.Parse("""{"rawStatus":2,"status":2,"username":"tester","banchoUsername":"tester","mode":3,"time":4.567,"md5":"test-map","mapid":12,"score":631234,"combo":18}""")!;
+        var v=JsonNode.Parse("""{"client":"lazer","state":{"number":2},"profile":{"name":"tester"},"play":{"playerName":"tester","mode":{"number":3},"combo":{"current":18},"score":631234,"mods":{"name":"","number":0,"array":[]}},"beatmap":{"id":12,"checksum":"test-map","time":{"live":4567}}}""")!;
+        var sc=JsonNode.Parse("""{"rawStatus":2,"status":2,"username":"tester","banchoUsername":"tester","mode":3,"time":4.567,"md5":"test-map","mapid":12,"score":631234,"combo":18,"mods":"","modsEnum":0}""")!;
         if(OsuPolling.Pair(v,sc)!=OsuPair.Confirmed)throw new Exception("Own pair failed.");
         sc["combo"]=19;
         if(OsuPolling.Pair(v,sc)!=OsuPair.Transition)throw new Exception("Mismatched combo accepted.");
@@ -729,7 +815,7 @@ public partial class OsuPane:UserControl {
         sc["time"]=4.567;sc["mapid"]=13;
         if(OsuPolling.Pair(v,sc)!=OsuPair.Transition)throw new Exception("Mismatched map accepted.");
         sc["mapid"]=12;sc["status"]=8;
-        if(OsuPolling.Pair(v,sc)!=OsuPair.Rejected)throw new Exception("Replay pair accepted.");
+        if(OsuPolling.Pair(v,sc)!=OsuPair.Confirmed)throw new Exception("Own local replay proof failed.");
         sc["status"]=2;sc["username"]="observer";
         if(OsuPolling.Pair(v,sc)!=OsuPair.Rejected || OsuPolling.Pair(v,null)!=OsuPair.Rejected)
             throw new Exception("Observer or absent evidence accepted.");

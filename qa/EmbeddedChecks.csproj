@@ -15,6 +15,7 @@
     <Compile Include="DiscoveryChecks.cs" />
     <Compile Include="ReliabilityChecks.cs" />
     <Compile Include="PowerChecks.cs" />
+    <Compile Include="PlaybackChecks.cs" />
     <ProjectReference Include="../app/PulseDeck.csproj" />
   </ItemGroup>
 </Project>

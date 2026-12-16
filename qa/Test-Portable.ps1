@@ -7,6 +7,8 @@ param(
  [switch]$Integrated,
  [switch]$VerifyNewRulesets,
  [switch]$VerifyLatency,
+ [switch]$VerifyPlayback,
+ [string]$SourceReference,
  [switch]$Smoke
 )
 Set-StrictMode -Version Latest
@@ -60,8 +62,9 @@ if($Integrated){
    'CsProfile/CsGsi.cs','CsProfile/CsPane.Ui.cs','CsProfile/CsPane.xaml','CsProfile/CsPane.xaml.cs','CsProfile/CsSetup.cs',
    'OsuProfile/OsuPane.Ui.cs','OsuProfile/OsuPane.xaml','OsuProfile/OsuPane.xaml.cs',
    'Session/LegacyGuard.cs','Session/ProfileRegistry.cs','Session/ProfileSessionHost.cs')
- if($VerifyNewRulesets -or $VerifyLatency){$source+='OsuProfile/OsuJudgements.cs'}
- if($VerifyLatency){$source+='OsuProfile/OsuPolling.cs'}
+ if($VerifyNewRulesets -or $VerifyLatency -or $VerifyPlayback){$source+='OsuProfile/OsuJudgements.cs'}
+ if($VerifyLatency -or $VerifyPlayback){$source+='OsuProfile/OsuPolling.cs'}
+ if($VerifyPlayback){$source+='OsuProfile/OsuPlayback.cs'}
  foreach($item in $source){$wanted+="Info/src/app/$item"}
 }
 $seen=@{}
@@ -96,7 +99,9 @@ $expanded=@(Get-ChildItem -LiteralPath $base -File -Recurse -Force)
 Check ($expanded.Count -eq $seen.Count) 'extra extracted files'
 if($Integrated){
  Check ($seen.Count -eq $wanted.Count) 'unexpected integrated payload'
- $repo=Split-Path -Parent $PSScriptRoot
+ $repo=if($SourceReference){(Resolve-Path -LiteralPath $SourceReference).Path}else{Split-Path -Parent $PSScriptRoot}
+ Plain $repo
+ Plain (Join-Path $repo app)
  foreach($item in $source){
   $file=Join-Path $repo "app/$item"
   Plain $file

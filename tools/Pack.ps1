@@ -3,9 +3,9 @@
 .SYNOPSIS
   Build and smoke-test PulseDeck offline for Windows x64.
 .EXAMPLE
-  .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-alpha.3-win-x64.zip' -VerifyOnly
+  .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-alpha.7-win-x64.zip' -VerifyOnly
 .EXAMPLE
-  .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-alpha.3-win-x64.zip'
+  .\tools\Pack.ps1 -InputZip '.\PulseDeck-0.1.0-alpha.7-win-x64.zip'
 .NOTES
   Use a clean, trusted checkout. Requires PowerShell 7.2+, .NET 10 SDK,
   installed 10.0.7 runtime packs, Buttplug 5.0.1 and its dependencies cached.
@@ -83,6 +83,7 @@ $files = @(
     'app\OsuProfile\OsuPane.Ui.cs',
     'app\OsuProfile\OsuPane.xaml',
     'app\OsuProfile\OsuPane.xaml.cs',
+    'app\OsuProfile\OsuPlayback.cs',
     'app\OsuProfile\OsuPolling.cs',
     'app\Session\LegacyGuard.cs',
     'app\Session\ProfileRegistry.cs',

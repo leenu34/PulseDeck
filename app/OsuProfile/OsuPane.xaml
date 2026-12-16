@@ -347,6 +347,17 @@
               <RadioButton x:Name="Good">Попадания</RadioButton>
               <RadioButton x:Name="Bad">Промахи</RadioButton>
             </UniformGrid>
+            <TextBlock Margin="0,0,0,3" Style="{StaticResource hint}">Источник для вибрации</TextBlock>
+            <ComboBox x:Name="PlaybackSource" SelectedIndex="0" Margin="0,0,0,3" Padding="9,5"
+                      Foreground="#F5F5FB" AutomationProperties.Name="Источник для вибрации">
+              <ComboBoxItem>Своя игра</ComboBoxItem>
+              <ComboBoxItem>Своя игра · Relax</ComboBoxItem>
+              <ComboBoxItem>Локальный Autoplay</ComboBoxItem>
+              <ComboBoxItem>Свой локальный повтор</ComboBoxItem>
+            </ComboBox>
+            <TextBlock x:Name="SourceHint" Style="{StaticResource hint}" FontSize="12"
+                       Margin="0,0,0,9" TextWrapping="Wrap"
+                       Text="Повторы и моды требуют отдельного выбора источника. Наблюдение не включает вибрацию."/>
             <DockPanel>
               <TextBlock DockPanel.Dock="Right" FontWeight="SemiBold" Foreground="#FF95D0" x:Name="PowerLabel"/>
               <TextBlock>Сила</TextBlock>
