@@ -213,6 +213,7 @@ internal static class Program
             "--self-contained", "true", "--disable-build-servers", "--artifacts-path",
             Path.Combine(root, "art-" + lane), "-o", output, "-v", "minimal",
             "-p:ContinuousIntegrationBuild=true", "-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true",
+            "-p:RestoreSources=https://api.nuget.org/v3/index.json", "-p:RuntimeFrameworkVersion=10.0.7",
             "-p:DebugType=none", "-p:DebugSymbols=false", "-p:Version=" + version, "-p:PulseDeckOtaWpfFixture=true",
             "-p:PulseDeckOtaFixtureSpki=" + spki
         }) psi.ArgumentList.Add(arg);
