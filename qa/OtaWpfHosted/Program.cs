@@ -202,7 +202,11 @@ internal static class Program
         string host = Environment.ProcessPath ?? throw new InvalidDataException("No .NET host.");
         Need(Same(Path.GetFileName(host), "dotnet.exe"), "Harness must be loaded by the configured dotnet host.");
         string output = Path.Combine(root, "pub-" + lane);
-        var psi = new ProcessStartInfo(host) { WorkingDirectory = repo, UseShellExecute = false, CreateNoWindow = true };
+        var psi = new ProcessStartInfo(host)
+        {
+            WorkingDirectory = repo, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
         foreach (string arg in new[]
         {
             "publish", Path.Combine(repo, "app", "PulseDeck.csproj"), "-c", "Release", "-r", "win-x64",
@@ -217,14 +221,41 @@ internal static class Program
                      "PulseDeckEnableEngineProbe" })
             psi.Environment.Remove(name);
         using var job = Process.Start(psi) ?? throw new InvalidOperationException("Could not start hosted publish.");
+        var stdout = ReadPublishErrors(job.StandardOutput, spki, token);
+        var stderr = ReadPublishErrors(job.StandardError, spki, token);
         await job.WaitForExitAsync(token);
-        Need(job.ExitCode == 0, "Hosted publish failed: " + lane);
+        var diagnostics = await Task.WhenAll(stdout, stderr);
+        if (job.ExitCode != 0)
+        {
+            foreach (string error in diagnostics.SelectMany(static x => x).Distinct().Take(28))
+                Console.Error.WriteLine(error);
+            throw new InvalidDataException("Hosted publish failed: " + lane + " (exit " + job.ExitCode + ")");
+        }
         string image = Path.Combine(CanonicalDirectory(output), PortableArchive.Exe);
         RegularFile(image);
         var actual = FileVersionInfo.GetVersionInfo(image).ProductVersion?.Split('+', 2)[0];
         Need(actual == version && !Directory.EnumerateFiles(output, "*.dll").Any(),
             "Version metadata or single-file publish mismatch: " + lane);
         return image;
+    }
+
+    static async Task<List<string>> ReadPublishErrors(StreamReader reader, string ephemeralSpki, CancellationToken token)
+    {
+        var errors = new List<string>();
+        // Drain both redirected streams concurrently; only surface small, scrubbed compiler errors.
+        while (await reader.ReadLineAsync(token) is { } line)
+        {
+            if (errors.Count >= 18 ||
+                !Regex.IsMatch(line, @"\berror(?:\s+[a-z]+\d+)?\s*[: ]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                continue;
+            var clean = line.Replace(ephemeralSpki, "[ephemeral public key]", StringComparison.Ordinal);
+            clean = Regex.Replace(clean, @"(?i)PulseDeckOtaFixtureSpki\s*=\s*[A-Za-z0-9+/=]+",
+                "PulseDeckOtaFixtureSpki=[redacted]");
+            clean = new string(clean.Where(ch => !char.IsControl(ch)).ToArray());
+            if (clean.Length > 420) clean = clean[..420];
+            errors.Add(clean.Trim());
+        }
+        return errors;
     }
 
     static Process StartActual(string image, string testArgument, string root, string lane)
