@@ -1,0 +1,285 @@
+name: QA pack exact Alpha 9 without publishing
+on:
+  push:
+    branches: [check/alpha9-exact-candidate]
+permissions:
+  contents: read
+jobs:
+  target:
+    if: github.repository == 'leenu34/PulseDeck'
+    runs-on: windows-2022
+    timeout-minutes: 48
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: buttplugio/buttplug
+          ref: 6d879ff831bcf175249c094ff7ada76b1dee7bc2
+          path: engine-ci-work/upstream
+          persist-credentials: false
+      - name: Build and test the pinned Engine without devices
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolchain = 'nightly-2026-09-28'
+          $target = 'x86_64-pc-windows-gnullvm'
+          $upstream = Join-Path (Get-Location) 'engine-ci-work/upstream'
+          $patch = Join-Path (Get-Location) 'engine/embedded/rust-fork/pulsedeck-auth-stdin-v1.patch'
+          $lock = Join-Path (Get-Location) 'engine/embedded/rust-fork/approved-lock/Cargo.lock'
+          if ((git -C $upstream rev-parse HEAD) -cne '6d879ff831bcf175249c094ff7ada76b1dee7bc2') { throw 'Unexpected upstream' }
+          if ((Get-FileHash $patch).Hash -cne '05F1CA97F607A0D5E91CB069798F5BC2A30B923AA2352CC2E780AC61F667F06F' -or (Get-FileHash $lock).Hash -cne 'EB6915B8E3694DD239E2E98279B273E37FBBC74A7B7F14EB8F4C3F360624B2BD') { throw 'Unexpected patch or lock' }
+          git -C $upstream apply --check $patch
+          if ($LASTEXITCODE) { throw 'Patch check failed' }
+          git -C $upstream apply $patch
+          if ($LASTEXITCODE) { throw 'Patch apply failed' }
+          Copy-Item -LiteralPath $lock -Destination (Join-Path $upstream 'Cargo.lock')
+          rustup toolchain install $toolchain --profile minimal --target $target
+          if ($LASTEXITCODE) { throw 'Target installation failed' }
+          $identity = @(rustc "+$toolchain" -Vv)
+          if ($LASTEXITCODE -or $identity -notcontains 'commit-hash: d080e7dff1b0fc54541545252818f8cccf995d05') { throw 'Unexpected Rust compiler' }
+          $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm-cargo'
+          $env:CARGO_REGISTRIES_CRATES_IO_PROTOCOL = 'sparse'
+          Push-Location $upstream
+          try {
+            $graph = @(cargo "+$toolchain" tree --locked --target $target -p intiface-engine -e normal,build --prefix none --format '{p}')
+            if ($LASTEXITCODE) { throw 'Engine target graph failed' }
+            $deps = $graph -join "`n"
+            if ($deps -match '(?im)\b(?:buttplug_server_hwmgr_sdl_gamepad|sdl3(?:[-_][\w-]+)?) v\d') { throw 'Unexpected SDL dependency' }
+            $sdk = Join-Path $env:RUNNER_TEMP 'llvm-mingw.zip'
+            curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --max-filesize 210000000 --max-time 150 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip' --output $sdk
+            if ($LASTEXITCODE -or (Get-FileHash $sdk).Hash -cne '3A8A99A53BA23F48E8F9C41214E3170A97AEB1B0B7D9DD2EB4E2C514669A2797') { throw 'Unexpected LLVM-MinGW toolchain payload' }
+            $sdkRoot = Join-Path $env:RUNNER_TEMP 'llvm-mingw'
+            Expand-Archive -LiteralPath $sdk -DestinationPath $sdkRoot
+            $sdkBin = Join-Path $sdkRoot 'llvm-mingw-20261215-ucrt-x86_64/bin'
+            $linker = Join-Path $sdkBin 'x86_64-w64-mingw32-clang.exe'
+            if (!(Test-Path -LiteralPath $linker -PathType Leaf)) { throw 'Pinned target linker not found' }
+            $env:PATH = "$sdkBin;$env:PATH"
+            $src = Join-Path $env:RUNNER_TEMP 'gnullvm.rs'
+            $exe = Join-Path $env:RUNNER_TEMP 'gnullvm.exe'
+            'fn main() { println!("gnullvm-ok"); }' | Set-Content -LiteralPath $src -Encoding utf8
+            rustc "+$toolchain" --target $target -C "linker=$linker" $src -o $exe
+            if ($LASTEXITCODE) { throw 'Pinned LLVM linker failed' }
+            $marker = & $exe
+            if ($LASTEXITCODE -or $marker -cne 'gnullvm-ok') { throw 'Hosted executable smoke failed' }
+            $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm-target'
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER = $linker
+            $env:CC_x86_64_pc_windows_gnullvm = $linker
+            $env:CXX_x86_64_pc_windows_gnullvm = Join-Path $sdkBin 'x86_64-w64-mingw32-clang++.exe'
+            $env:AR_x86_64_pc_windows_gnullvm = Join-Path $sdkBin 'llvm-ar.exe'
+            $env:RANLIB_x86_64_pc_windows_gnullvm = Join-Path $sdkBin 'llvm-ranlib.exe'
+            $env:VERGEN_IDEMPOTENT = '1'
+            $map = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm.map'
+            $repro = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm-inputs.tar'
+            $trace = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm-link.trace'
+            $env:RUSTC_LOG = 'rustc_codegen_ssa::back::link=info'
+            $PSNativeCommandUseErrorActionPreference = $false
+            cargo "+$toolchain" -vv rustc --locked --release --target $target -p intiface-engine --message-format=json --bin intiface-engine -- -C 'link-self-contained=no' -C "link-arg=-Wl,-Map,$map" -C "link-arg=-Wl,--reproduce,$repro" -C "link-arg=-Wl,--verbose" 1>(Join-Path $env:RUNNER_TEMP 'pulsedeck-release-build.jsonl') 2>$trace
+            if ($LASTEXITCODE -or !(Test-Path -LiteralPath $map -PathType Leaf)) { throw 'Target Engine build or map failed' }
+            $engine = Join-Path $env:CARGO_TARGET_DIR "$target/release/intiface-engine.exe"
+            if (!(Test-Path -LiteralPath $engine -PathType Leaf)) { throw 'Target Engine binary missing' }
+            $importsRaw = @(& (Join-Path $sdkBin 'llvm-readobj.exe') --coff-imports --file-headers $engine)
+            if ($LASTEXITCODE -or ($importsRaw -join "`n") -notmatch 'IMAGE_FILE_MACHINE_AMD64') { throw 'Engine architecture/import inspection failed' }
+            $imports = @($importsRaw | ForEach-Object { if ($_ -match '(?i)^\s*Name:\s*([a-z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } } | Sort-Object -Unique)
+            if ($imports.Count -lt 3) { throw 'Unexpected import inventory' }
+            foreach ($dll in $imports) {
+              if ($dll -match '(?i)^(vcruntime|msvcp|libunwind|libc\+\+|libwinpthread|libgcc|libssl|libcrypto|sdl)' -or ($dll -notmatch '^(api-ms-win-|ext-ms-win-)' -and !(Test-Path -LiteralPath (Join-Path ([Environment]::SystemDirectory) $dll) -PathType Leaf))) { throw "Non-system dependency: $dll" }
+            }
+            $engineHash = (Get-FileHash -LiteralPath $engine).Hash
+            $pathBeforeSmoke = $env:PATH
+            try {
+              $env:PATH = [Environment]::SystemDirectory
+              & (Join-Path $env:GITHUB_WORKSPACE 'qa/Test-BundledIntiface.ps1') -EnginePath $engine -ExpectedEngineSha256 $engineHash
+            } finally { $env:PATH = $pathBeforeSmoke }
+            $mapHash = (Get-FileHash -LiteralPath $map).Hash
+            $out = New-Item -Path (Join-Path $env:RUNNER_TEMP 'gnullvm-proof') -ItemType Directory
+            [pscustomobject]@{
+              qaOnly=$true; target=$target; lockedDependencies=@($graph | Sort-Object -Unique).Count
+              hasAwsLc=($deps -match '(?im)^aws-lc-sys '); engineBuilt=$true
+              engineSha256=$engineHash; engineBytes=(Get-Item -LiteralPath $engine).Length
+              mapSha256=$mapHash; imports=$imports; zeroRadioSmoke=$true; redistributionApproved=$false
+            } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out.FullName 'engine-smoke.json') -Encoding utf8
+            $libraryRows = @(Get-Content -LiteralPath $map | ForEach-Object {
+              if ($_ -match '(?i)^\s*[0-9a-f]{8,16}\s+[0-9a-f]{8,16}\s+\d+\s+(.+?\.(?:a|rlib|lib))\([^)]+\)(?::.*)?\s*$') { $Matches[1] }
+            } | Sort-Object -Unique)
+            # Map rows can identify only an object. The local reproduction tar
+            # inventories every actual linker input, a conservative superset
+            # of archives with selected members. Never expose the tar or paths.
+            if (!(Test-Path -LiteralPath $repro -PathType Leaf) -or (Get-Item -LiteralPath $repro).Length -gt 3GB) { throw 'Bounded linker input archive unavailable' }
+            $tarNames = @(tar.exe -tf $repro)
+            if ($LASTEXITCODE) { throw 'Link input inventory failed' }
+            $records = @(foreach ($e in $tarNames) {
+              $row = $e.Replace('\','/')
+              if ($row -notmatch '(?i)/([a-z0-9_.+-]+\.(?:a|rlib|lib))$') { continue }
+              $name = $Matches[1]
+              $origin = if ($row -match '(?i)/llvm-mingw-20261215-ucrt-x86_64/') { 'llvm-mingw' }
+                elseif ($row -match '(?i)/toolchains/nightly-2026-09-28-x86_64-pc-windows-msvc/') { 'rust-sysroot' }
+                elseif ($row -match '(?i)/intiface-gnullvm-target/') { 'cargo-build' }
+                elseif ($row -match '(?i)/rustc[0-9a-z]+/') { 'rustc-temporary' }
+                else { 'unresolved' }
+              [pscustomobject]@{ archive = $name; source = $origin; appearsInMap = @($libraryRows | Where-Object { [IO.Path]::GetFileName($_.Replace('/','\')) -ieq $name }).Count -gt 0 }
+            })
+            if ($records.Count -lt 5 -or @($records | Where-Object source -eq 'llvm-mingw').Count -lt 1) { throw 'Link inventory too incomplete' }
+            if (@($records | Where-Object { $_.archive -match '(?i)^(libcmt|libvcruntime|libucrt)\.lib$' }).Count -ne 0) { throw 'Unexpected MSVC static archive' }
+            [pscustomobject]@{
+              schema=2; exactEngineSha256=$engineHash; mapSha256=$mapHash
+              evidence='lld-input-archive-superset'; licenseApproval=$false; mapArchiveRows=$libraryRows.Count
+              inputArchives=@($records | Sort-Object archive,source,appearsInMap -Unique)
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $out.FullName 'linked-archive-inventory.json') -Encoding utf8
+            $provenanceScript = Join-Path $env:RUNNER_TEMP 'intiface-verify-import-archive.py'
+            @'
+          import hashlib, json, pathlib, sys, tarfile
+          repro, cargo, out, engine = sys.argv[1:]
+          cargo = pathlib.Path(cargo)
+          versioned = "windows_x86_64_gnullvm-0.52.6"
+          name = "libwindows.0.52.0.a"
+          digest = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
+          def sha(blob):
+              return hashlib.sha256(blob).hexdigest()
+          def bounded_read(tf, member, n):
+              if not member.isfile() or not 1 <= member.size <= n:
+                  raise SystemExit("Unexpected entry size/type")
+              return tf.extractfile(member).read(n+1)
+          packages = list(cargo.glob("registry/cache/*/" + versioned + ".crate"))
+          if len(packages) != 1 or packages[0].stat().st_size > 16 * 1024**2:
+              raise SystemExit("Pinned crate cache missing or ambiguous")
+          if sha(packages[0].read_bytes()) != digest:
+              raise SystemExit("Registry crate does not match the reviewed Cargo.lock")
+          with tarfile.open(packages[0]) as tf:
+              members = [m for m in tf if m.name == f"{versioned}/lib/{name}"]
+              if len(members) != 1:
+                  raise SystemExit("Import archive missing or ambiguous in pinned crate")
+              expected = sha(bounded_read(tf, members[0], 16 * 1024**2))
+              all_names = tf.getnames()
+              licenses = [f"{versioned}/{p}" for p in ("license-mit", "license-apache-2.0", "LICENSE-MIT", "LICENSE-APACHE") if f"{versioned}/{p}" in all_names]
+              if len(licenses) != 2:
+                  raise SystemExit("Missing exact crate license files")
+              license_proof = {p.rsplit("/", 1)[-1]: sha(bounded_read(tf, tf.getmember(p), 65536)) for p in licenses}
+          with tarfile.open(repro) as tf:
+              results = [m for m in tf if m.name.replace("\\", "/").rsplit("/", 1)[-1].lower() == name]
+              if len(results) != 1:
+                  raise SystemExit("Import archive missing or ambiguous in exact linker inputs")
+              observed = sha(bounded_read(tf, results[0], 16 * 1024**2))
+          if observed != expected:
+              raise SystemExit("Actual linker input did not match pinned windows-rs crate")
+          report = {"schema": 1, "engineSha256": engine, "archive": name, "archiveSha256": observed,
+                    "crate": versioned, "crateSha256": digest, "licenseFileSha256": license_proof,
+                    "redistributionApproved": False}
+          pathlib.Path(out, "windows-import-library.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+          '@ | Set-Content -LiteralPath $provenanceScript -Encoding utf8
+            python $provenanceScript $repro $env:CARGO_HOME $out.FullName $engineHash
+            if ($LASTEXITCODE) { throw 'Windows import archive provenance check failed' }
+            $mingwMembers = @(Get-Content -LiteralPath $trace | ForEach-Object {
+              if ($_ -match '(?i)\bLoaded\s+(lib(?:mingw32|mingwex|msvcrt|kernel32|synchronization|unwind|clang_rt\.builtins-x86_64)\.a)\(([A-Za-z0-9._+\-]+\.(?:o|obj))\)\s+for\b') {
+                [pscustomobject]@{ archive = $Matches[1]; member = $Matches[2] }
+              }
+            } | Sort-Object archive,member -Unique)
+            if ($mingwMembers.Count -lt 3) { throw 'No reliable MinGW member trace from the exact link' }
+            $suspect = @($mingwMembers | Where-Object { $_.member -match '(?i)(cephes|wine|cbrt|coshl|erfl|lgamma|sinhl|tanhl|tgamma)' })
+            [pscustomobject]@{
+              schema=1; engineSha256=$engineHash; exactTraceSha256=(Get-FileHash -LiteralPath $trace).Hash
+              evidence='lld-loaded-members-not-dead-stripping-proof'; licenseApproval=$false
+              suspectedMemberCount=$suspect.Count; members=@($mingwMembers)
+            } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out.FullName 'mingw-member-audit.json') -Encoding utf8
+            $normal = @(cargo "+$toolchain" tree --locked --target $target -p intiface-engine -e normal --prefix none --format '{p}')
+            if ($LASTEXITCODE) { throw 'Normalized runtime graph failed' }
+            $normal | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'pulsedeck-release-normal.txt') -Encoding utf8
+            $review = New-Item -Path (Join-Path $env:GITHUB_WORKSPACE 'engine-ci-output/review') -ItemType Directory -Force
+            $candidate = New-Item -Path (Join-Path $env:GITHUB_WORKSPACE 'engine-ci-output/locked-candidate') -ItemType Directory -Force
+            $fork = [ordered]@{
+              schema=1
+              upstream='6d879ff831bcf175249c094ff7ada76b1dee7bc2'
+              patchSha256='05f1ca97f607a0d5e91cb069798f5bc2a30b923aa2352cc2e780ac61f667f06f'
+              rustCommit='d080e7dff1b0fc54541545252818f8cccf995d05'
+              target=$target
+              lockSha256='eb6915b8e3694dd239e2e98279b273e37fbbc74a7b7f14eb8f4c3f360624b2bd'
+            }
+            $engineAudit = Join-Path $candidate.FullName 'PulseDeck-IntifaceEngine.exe'
+            Copy-Item -LiteralPath $engine -Destination $engineAudit
+            Copy-Item -LiteralPath (Join-Path $upstream 'LICENSE') -Destination (Join-Path $candidate.FullName 'LICENSE-Buttplug.txt')
+            [ordered]@{
+              role='non-promoted-ci-candidate'; source=$fork; version='5.0.4'
+              authAbi='pulsedeck-auth-stdin-v1'; hardwareFreeOnly=$true; redistributionNotApproved=$true
+              sha256=$engineHash.ToLowerInvariant(); bytes=(Get-Item -LiteralPath $engine).Length
+            } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $candidate.FullName 'candidate.json') -Encoding utf8NoBOM
+            @('mode=locked',"pulse_deck_commit=$env:GITHUB_SHA","upstream_commit=$($fork.upstream)","patch_sha256=$($fork.patchSha256)","rust_commit=$($fork.rustCommit)","rust_target=$target",'rustflags=link-self-contained=no') | Set-Content -LiteralPath (Join-Path $review.FullName 'run-inputs.txt') -Encoding utf8
+            $identity | Set-Content -LiteralPath (Join-Path $review.FullName 'compiler.txt') -Encoding utf8
+            $imports | Set-Content -LiteralPath (Join-Path $review.FullName 'windows-dependents.txt') -Encoding utf8
+            python (Join-Path $env:GITHUB_WORKSPACE 'tools/Collect-IntifaceGnullvmLicenseEvidence.py')
+            if ($LASTEXITCODE) { throw 'Pinned LLVM dependency evidence failed' }
+            Copy-Item -LiteralPath (Join-Path $review.FullName 'license-evidence') -Destination $out.FullName -Recurse
+          } finally { Pop-Location }
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Seal the same verified Engine and test the exact candidate ZIP offline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'gnullvm-proof'
+          $j = Get-Content -LiteralPath (Join-Path $out 'engine-smoke.json') -Raw | ConvertFrom-Json
+          $i = Get-Content -LiteralPath (Join-Path $out 'linked-archive-inventory.json') -Raw | ConvertFrom-Json
+          $w = Get-Content -LiteralPath (Join-Path $out 'windows-import-library.json') -Raw | ConvertFrom-Json
+          $t = Get-Content -LiteralPath (Join-Path $out 'mingw-member-audit.json') -Raw | ConvertFrom-Json
+          $proof = Get-Content -LiteralPath (Join-Path $out 'license-evidence/review.json') -Raw | ConvertFrom-Json
+          if (!$j.zeroRadioSmoke -or $proof.checkoutCommit -cne $env:GITHUB_SHA -or $proof.hostedRunId -cne $env:GITHUB_RUN_ID -or $proof.fork.target -cne 'x86_64-pc-windows-gnullvm' -or $j.engineSha256 -notmatch '^[A-F0-9]{64}$' -or $j.engineSha256 -cne $i.exactEngineSha256 -or $j.engineSha256 -cne $w.engineSha256 -or $j.engineSha256 -cne $t.engineSha256 -or $j.engineSha256 -ne $proof.engineSha256 -or $t.suspectedMemberCount -ne 0) { throw 'Exact same-run evidence does not match' }
+          $utf = [Text.UTF8Encoding]::new($false)
+          $canonical = [ordered]@{items=$proof.items;imports=$proof.peImports;missing=$proof.runtimeCratesWithoutPackagedText;declared=$proof.runtimeCratesWithMissingDeclaredText;members=$t.members;archives=$i.inputArchives;windowsArchive=$w.archiveSha256}
+          $stable = ConvertTo-Json -InputObject $canonical -Depth 35 -Compress
+          $stateHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf.GetBytes($stable)))
+          if ($stateHash -cne 'F1C730FF62A8422AFA8EABA421530DC69A3D7F19C1411480BC0ECFBAEF1284EA') { throw 'Compiled crate or link inventory changed' }
+          . ./tools/IntifaceSeal.ps1
+          $pins = Get-IntifacePins
+          $notices = Join-Path $env:GITHUB_WORKSPACE 'engine/embedded/rust-fork/THIRD-PARTY-NOTICES-REVIEW.txt'
+          $noticeHash = '5521E6889047386404701EFB4B76212C9450B565BC70337BCF43716C9EAB5A13'
+          if ((Get-FileHash -LiteralPath $notices).Hash -cne $noticeHash) { throw 'Notice digest mismatch' }
+          $toolchain = 'nightly-2026-09-28'
+          $rustRoot = (rustc "+$toolchain" --print sysroot).Trim()
+          if ($LASTEXITCODE -or !$rustRoot) { throw 'Rust sysroot unavailable' }
+          $doc = Join-Path $rustRoot 'share/doc/rust'
+          $paths = @(Get-ChildItem -LiteralPath $doc -Recurse -File -Filter 'COPYRIGHT-library.html' -ErrorAction SilentlyContinue)
+          if ($paths.Count -eq 0) {
+            rustup component add rust-docs --toolchain $toolchain
+            if ($LASTEXITCODE) { throw 'Rust docs unavailable' }
+            $paths = @(Get-ChildItem -LiteralPath $doc -Recurse -File -Filter 'COPYRIGHT-library.html')
+          }
+          $copyright = @($paths | Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash -ceq $pins.StdlibCopyrightSha256 })
+          if ($copyright.Count -lt 1) { throw 'Rust copyright mismatch' }
+          $engine = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm-target/x86_64-pc-windows-gnullvm/release/intiface-engine.exe'
+          $upstream = Join-Path $env:GITHUB_WORKSPACE 'engine-ci-work/upstream'
+          $seal = Join-Path $env:RUNNER_TEMP 'gnullvm-candidate-seal'
+          # This hosted proof consumes only the same-run audited EXE; nothing is signed or distributed.
+          ./tools/Seal-IntifaceBundle.ps1 -UpstreamTree $upstream -EngineExe $engine -ApprovedEngineSha256 $j.engineSha256 -ApprovedCargoLockSha256 $pins.CargoLockSha256 -DependencyNotices $notices -ApprovedNoticesSha256 $noticeHash -StdlibCopyright $copyright[0].FullName -OutputDirectory $seal
+          $sealHash = (Get-FileHash -LiteralPath (Join-Path $seal $pins.Manifest)).Hash
+          [void](Read-IntifaceSeal $seal $sealHash)
+          [void](New-Item -ItemType Directory -Force -Path 'release')
+          $baseline = Join-Path $env:GITHUB_WORKSPACE 'release/PulseDeck-0.1.0-alpha.8-win-x64.zip'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --max-filesize 111537846 --max-time 150 'https://github.com/leenu34/PulseDeck/releases/download/v0.1.0-alpha.8/PulseDeck-0.1.0-alpha.8-win-x64.zip' --output $baseline
+          $oldSha = 'A8F7130070D20230C71EBB14F3DD3C231C3C74AB95529FBB46A7E26C05393D74'
+          if ($LASTEXITCODE -or (Get-Item -LiteralPath $baseline).Length -ne 111537846 -or (Get-FileHash -LiteralPath $baseline).Hash -cne $oldSha) { throw 'Pinned baseline mismatch' }
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'gnu-candidate-nuget'
+          $config = Join-Path $env:RUNNER_TEMP 'gnu-candidate.nuget.config'
+          '<configuration><packageSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>' | Set-Content -LiteralPath $config -Encoding utf8
+          dotnet restore app/PulseDeck.csproj -r win-x64 -p:SelfContained=true -p:RuntimeFrameworkVersion=10.0.7 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Configuration=Release -p:PulseDeckReleaseOtaEnabled=true -p:PulseDeckEnableEngineProbe=false -p:PulseDeckOtaWpfFixture=false --configfile $config --packages $env:NUGET_PACKAGES --disable-build-servers
+          if ($LASTEXITCODE) { throw 'Pinned dependency restore failed' }
+          ./tools/Pack.ps1 -InputZip $baseline -Tag alpha9-gnu-proof -WithOtaSource -WithEmbeddedSource -EnableReleaseOta -EmbeddedSealDirectory $seal -EmbeddedSealManifestSha256 $sealHash
+          $zip = 'release/alpha9-gnu-proof/PulseDeck-0.1.0-alpha.9-win-x64.zip'
+          ./tools/Pack.ps1 -VerifyOnly -InputZip $zip -EmbeddedSealDirectory $seal -EmbeddedSealManifestSha256 $sealHash
+          $newSha = (Get-FileHash -LiteralPath $zip).Hash
+          ./tools/Test-ReleaseUpdate.ps1 -OldZip $baseline -OldVersion '0.1.0-alpha.8' -OldSHA256 $oldSha -NewZip $zip -NewVersion '0.1.0-alpha.9' -NewSHA256 $newSha
+          [pscustomobject]@{
+            schema=1; sha=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; zipSha256=$newSha; zipBytes=(Get-Item -LiteralPath $zip).Length
+            engineSha256=$j.engineSha256; sameRunEvidenceSha256=$stateHash; sealSha256=$sealHash; noticeSha256=$noticeHash
+            readmeIsQa=$true; offlineStageVerified=$true; releaseOtaCompiled=$true; signed=$false; publishable=$false
+          } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'exact-candidate-qa.json') -Encoding utf8
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: alpha9-exact-candidate-proof
+          path: ${{ runner.temp }}/gnullvm-proof/exact-candidate-qa.json
+          if-no-files-found: error
+          retention-days: 7
