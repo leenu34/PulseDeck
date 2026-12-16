@@ -1,7 +1,7 @@
-name: QA inventory of Windows Intiface linker inputs
+name: QA verify pinned Windows import archive for Intiface
 on:
   push:
-    branches: [check/intiface-gnullvm-audit2]
+    branches: [check/intiface-gnullvm-provenance]
 permissions:
   contents: read
 jobs:
@@ -128,10 +128,53 @@ jobs:
               evidence='lld-input-archive-superset'; licenseApproval=$false; mapArchiveRows=$libraryRows.Count
               inputArchives=@($records | Sort-Object archive,source,appearsInMap -Unique)
             } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $out.FullName 'linked-archive-inventory.json') -Encoding utf8
+            $provenanceScript = Join-Path $env:RUNNER_TEMP 'intiface-verify-import-archive.py'
+            @'
+          import hashlib, json, pathlib, sys, tarfile
+          repro, cargo, out, engine = sys.argv[1:]
+          cargo = pathlib.Path(cargo)
+          versioned = "windows_x86_64_gnullvm-0.52.6"
+          name = "libwindows.0.52.0.a"
+          digest = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
+          def sha(blob):
+              return hashlib.sha256(blob).hexdigest()
+          def bounded_read(tf, member, n):
+              if not member.isfile() or not 1 <= member.size <= n:
+                  raise SystemExit("Unexpected entry size/type")
+              return tf.extractfile(member).read(n+1)
+          packages = list(cargo.glob("registry/cache/*/" + versioned + ".crate"))
+          if len(packages) != 1 or packages[0].stat().st_size > 16 * 1024**2:
+              raise SystemExit("Pinned crate cache missing or ambiguous")
+          if sha(packages[0].read_bytes()) != digest:
+              raise SystemExit("Registry crate does not match the reviewed Cargo.lock")
+          with tarfile.open(packages[0]) as tf:
+              members = [m for m in tf if m.name == f"{versioned}/lib/{name}"]
+              if len(members) != 1:
+                  raise SystemExit("Import archive missing or ambiguous in pinned crate")
+              expected = sha(bounded_read(tf, members[0], 16 * 1024**2))
+              all_names = tf.getnames()
+              licenses = [f"{versioned}/{p}" for p in ("license-mit", "license-apache", "LICENSE-MIT", "LICENSE-APACHE") if f"{versioned}/{p}" in all_names]
+              if len(licenses) != 2:
+                  raise SystemExit("Missing exact crate license files")
+              license_proof = {p.rsplit("/", 1)[-1]: sha(bounded_read(tf, tf.getmember(p), 65536)) for p in licenses}
+          with tarfile.open(repro) as tf:
+              results = [m for m in tf if m.name.replace("\\", "/").rsplit("/", 1)[-1].lower() == name]
+              if len(results) != 1:
+                  raise SystemExit("Import archive missing or ambiguous in exact linker inputs")
+              observed = sha(bounded_read(tf, results[0], 16 * 1024**2))
+          if observed != expected:
+              raise SystemExit("Actual linker input did not match pinned windows-rs crate")
+          report = {"schema": 1, "engineSha256": engine, "archive": name, "archiveSha256": observed,
+                    "crate": versioned, "crateSha256": digest, "licenseFileSha256": license_proof,
+                    "redistributionApproved": False}
+          pathlib.Path(out, "windows-import-library.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+          '@ | Set-Content -LiteralPath $provenanceScript -Encoding utf8
+            python $provenanceScript $repro $env:CARGO_HOME $out.FullName $engineHash
+            if ($LASTEXITCODE) { throw 'Windows import archive provenance check failed' }
           } finally { Pop-Location }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gnullvm-intiface-link-audit
+          name: gnullvm-intiface-provenance
           path: ${{ runner.temp }}/gnullvm-proof/
           if-no-files-found: error
           retention-days: 7
