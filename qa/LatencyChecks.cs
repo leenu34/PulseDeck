@@ -144,7 +144,8 @@ static class LatencyChecks
     static void OsuPairs()
     {
         var t=Osu.Assembly.GetType("PulseDeck.OsuProfile.OsuPolling",true)!;
-        var pair=t.GetMethod("Pair",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var pair=t.GetMethod("Pair",BindingFlags.Static|BindingFlags.NonPublic,binder:null,
+            types:new[]{typeof(JsonNode),typeof(JsonNode)},modifiers:null)!;
         var delay=t.GetMethod("DelayAfter",BindingFlags.Static|BindingFlags.NonPublic)!;
         JsonObject v2=JsonNode.Parse("""
             {"client":"lazer","state":{"number":2},"profile":{"name":"tester"},

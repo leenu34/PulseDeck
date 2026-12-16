@@ -11,7 +11,8 @@ using PulseDeck.Session;
 // external actions or Show(). User profile switching and in-memory fake traces only.
 sealed class Traffic : EventListener
 {
-    internal int Count;
+    internal int HttpRequests, OtherTraffic;
+    internal int Count=>HttpRequests+OtherTraffic;
     protected override void OnEventSourceCreated(EventSource source)
     {
         if (source.Name is "System.Net.Http" or "System.Net.Sockets" or "System.Net.NameResolution")
@@ -19,8 +20,9 @@ sealed class Traffic : EventListener
     }
     protected override void OnEventWritten(EventWrittenEventArgs e)
     {
-        if (e.EventName is "RequestStart" or "ConnectStart" or "AcceptStart" or "ResolutionStart")
-            Interlocked.Increment(ref Count);
+        if(e.EventName=="RequestStart")Interlocked.Increment(ref HttpRequests);
+        if(e.EventName is "ConnectStart" or "AcceptStart" or "ResolutionStart")
+            Interlocked.Increment(ref OtherTraffic);
     }
 }
 
@@ -134,10 +136,11 @@ static class EmbeddedChecks
         }
         foreach(var old in previous) Inert(old,true);
         await DiscoveryChecks.Run();
+        int syntheticHttp=await ReliabilityChecks.Run();
         await OfflineTraces();
         await OsuRuleChecks.Run();
-        Check(traffic.Count == 0, "Unexpected network events");
-        Console.WriteLine("PASS 1 hidden shell, 5 distinct panes, no telemetry or network events");
+        Check(traffic.OtherTraffic==0 && traffic.HttpRequests==syntheticHttp,"Unexpected network or DNS events");
+        Console.WriteLine($"PASS 1 hidden shell, 5 distinct panes, {syntheticHttp} HTTP fixture calls but no live sockets or DNS");
     }
     [STAThread]
     static int Main()

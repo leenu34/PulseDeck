@@ -31,7 +31,11 @@ internal static class OsuPolling
     // V2 and StreamCompanion are separate requests, and separate websocket
     // feeds have independent 100ms timers. Only matching snapshots can drive output.
     internal static OsuPair Pair(JsonNode? frame,JsonNode? companion)
+        => Pair(frame,companion,out _);
+
+    private static OsuPair Pair(JsonNode? frame,JsonNode? companion,out bool crossedTick)
     {
+        crossedTick=false;
         if (frame is not JsonObject v || v["play"] is not JsonObject p ||
             v["profile"] is not JsonObject profile || v["beatmap"] is not JsonObject map ||
             v["state"] is not JsonObject state || companion is not JsonObject sig ||
@@ -50,9 +54,16 @@ internal static class OsuPolling
             !Number(p,"score",out double score) || !Number(sig,"score",out double scScore) ||
             !Int(combo,"current",out int current) || !Int(sig,"combo",out int scCombo))
             return OsuPair.Transition;
-        if (mode!=OsuJudgements.ReadMode(p) || id!=scId || Math.Abs(live-seconds*1000)>0.01 ||
-            score!=scScore || current!=scCombo)
+        if (mode!=OsuJudgements.ReadMode(p) || id!=scId || score!=scScore || current!=scCombo)
             return OsuPair.Transition;
+        double delta=seconds*1000-live;
+        if(!double.IsFinite(delta)||Math.Abs(delta)>0.01)
+        {
+            // Pause/restart and different fields are not re-tried. A small forward
+            // shift with every other field identical can be a producer tick crossing.
+            crossedTick=delta>0.01&&delta<=250;
+            return OsuPair.Transition;
+        }
         return OsuPair.Confirmed;
     }
 
@@ -81,40 +92,59 @@ internal static class OsuPolling
         !string.IsNullOrWhiteSpace(x) && string.Equals(x,y,StringComparison.OrdinalIgnoreCase);
 
     internal static async Task<OsuSample> ReadAsync(
-        HttpClient http,bool gateLive,bool foreground,bool active,CancellationToken token)
+        HttpClient http,bool gateLive,bool foreground,bool active,CancellationToken token,
+        Func<bool>? stillCurrent=null)
     {
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(active ? MaxFrameAgeMs : 180);
+        int budget=active?MaxFrameAgeMs:180;
+        limit.CancelAfter(budget);
         long started=Stopwatch.GetTimestamp();
         long receipt=0;
         JsonNode? frame=null;
         bool required=false;
+        double readMs=0,pairMs=0;
         try
         {
-            string body=await http.GetStringAsync(v2,limit.Token).ConfigureAwait(false);
-            receipt=Stopwatch.GetTimestamp();
-            frame=JsonNode.Parse(body);
-            required=foreground && frame is JsonObject v && v["state"] is JsonObject state &&
-                Int(state,"number",out int raw) && raw==2 && v["game"] is JsonObject game &&
-                game["focused"] is JsonValue focus && focus.TryGetValue<bool>(out bool focused) && focused &&
-                (gateLive || OsuJudgements.DiagnosticMode(OsuJudgements.ReadMode(v["play"])));
-            if(!required)
-                return new(frame,OsuPair.NotNeeded,null,receipt,Stopwatch.GetElapsedTime(started,receipt).TotalMilliseconds,0,false);
+            for(int attempt=0;;attempt++)
+            {
+                if(attempt!=0){frame=null;receipt=0;}
+                long request=Stopwatch.GetTimestamp();
+                string body=await http.GetStringAsync(v2,limit.Token).ConfigureAwait(false);
+                receipt=Stopwatch.GetTimestamp();
+                readMs+=Stopwatch.GetElapsedTime(request,receipt).TotalMilliseconds;
+                frame=JsonNode.Parse(body);
+                required=foreground && frame is JsonObject v && v["state"] is JsonObject state &&
+                    Int(state,"number",out int raw) && raw==2 && v["game"] is JsonObject game &&
+                    game["focused"] is JsonValue focus && focus.TryGetValue<bool>(out bool focused) && focused &&
+                    (gateLive || OsuJudgements.DiagnosticMode(OsuJudgements.ReadMode(v["play"])));
+                if(!required)
+                    return new(frame,OsuPair.NotNeeded,null,receipt,readMs,pairMs,false);
 
-            long second=Stopwatch.GetTimestamp();
-            string other=await http.GetStringAsync(sc,limit.Token).ConfigureAwait(false);
-            var companion=JsonNode.Parse(other);
-            var pair=Pair(frame,companion);
-            if(!IsFresh(receipt))pair=OsuPair.Transition;
-            return new(frame,pair,companion is JsonObject sig && Int(sig,"status",out int status)?status:null,
-                receipt,Stopwatch.GetElapsedTime(started,receipt).TotalMilliseconds,
-                Stopwatch.GetElapsedTime(second).TotalMilliseconds,false);
+                long second=Stopwatch.GetTimestamp();
+                string other=await http.GetStringAsync(sc,limit.Token).ConfigureAwait(false);
+                var companion=JsonNode.Parse(other);
+                var pair=Pair(frame,companion,out bool crossedTick);
+                bool fresh=IsFresh(receipt);
+                pairMs+=Stopwatch.GetElapsedTime(second).TotalMilliseconds;
+                bool notPaused=frame is JsonObject seen && seen["game"] is JsonObject playable &&
+                    playable["paused"] is JsonValue pause && pause.TryGetValue<bool>(out bool isPaused) && !isPaused;
+                if(attempt==0 && fresh && crossedTick && notPaused && !limit.IsCancellationRequested &&
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds<(active?75:150) &&
+                    (stillCurrent?.Invoke()??true))
+                    continue; // Immediate full re-read, inside the original absolute request deadline.
+                bool current=attempt==0 || stillCurrent?.Invoke()!=false;
+                if(!fresh || !current || limit.IsCancellationRequested ||
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds>budget)
+                    pair=OsuPair.Transition;
+                return new(frame,pair,companion is JsonObject sig && Int(sig,"status",out int status)?status:null,
+                    receipt,readMs,pairMs,false);
+            }
         }
         catch(Exception ex) when(ex is HttpRequestException or JsonException or OperationCanceledException)
         {
             token.ThrowIfCancellationRequested();
             return new(frame,required?OsuPair.Transition:OsuPair.NotNeeded,null,receipt,
-                receipt==0 ? 0 : Stopwatch.GetElapsedTime(started,receipt).TotalMilliseconds,0,true);
+                readMs,pairMs,true);
         }
     }
 }

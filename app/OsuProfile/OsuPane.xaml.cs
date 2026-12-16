@@ -33,7 +33,7 @@ public partial class OsuPane:UserControl {
     readonly bool preview;
     bool testing, activated, available, retiredUnverified, outputUnconfirmed;
     long nextLegacyCheck, armEpoch, activeOsuFrame, tosuHeartbeat;
-    long telemetryReceipt;
+    long telemetryReceipt,telemetryCycleStart;
     double? latestReadMs, latestPairMs, latestDispatchMs, latestAckMs, latestCycleMs;
     bool activePlaySeen;
     readonly DispatcherTimer focusWatch = new(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(100)};
@@ -164,7 +164,8 @@ public partial class OsuPane:UserControl {
                 long cycleEpoch=armEpoch;
                 bool focused=ForegroundOsu();
                 bool active=running&&focused;
-                var sample=await OsuPolling.ReadAsync(http,selected!=null,focused,active,token);
+                var sample=await OsuPolling.ReadAsync(http,selected!=null,focused,active,token,
+                    ()=>Interlocked.Read(ref armEpoch)==cycleEpoch&&ForegroundOsu());
                 if(closing||token.IsCancellationRequested)return;
                 if(cycleEpoch==armEpoch){
                     latestReadMs=sample.ReadMs>0?sample.ReadMs:null;
@@ -174,10 +175,12 @@ public partial class OsuPane:UserControl {
                         bool ready=(string?)j?["client"]=="lazer";
                         bool playing=ready&&(int?)j?["state"]?["number"]==2;
                         // Reject a response carried across a busy dispatcher, not only a slow server.
-                        bool expired=sample.Receipt>0&&!OsuPolling.IsFresh(sample.Receipt);
+                        bool expired=sample.Receipt>0&&(!OsuPolling.IsFresh(sample.Receipt)||
+                            (active&&!OsuPolling.IsFresh(started)));
                         if(ready&&!expired&&(!playing||selected==null||sample.Pair==OsuPair.Confirmed))
                             tosuHeartbeat=Environment.TickCount64;
                         telemetryReceipt=!expired&&sample.Pair==OsuPair.Confirmed?sample.Receipt:0;
+                        telemetryCycleStart=telemetryReceipt>0?started:0;
                         if(playing&&(expired||sample.Pair==OsuPair.Transition)){
                             ObserveRuleset(true,OsuJudgements.ReadMode(j?["play"]));
                             ResetTracking();
@@ -194,7 +197,7 @@ public partial class OsuPane:UserControl {
                         if(running)outputReason=Status.Text;
                     }
                 }
-                // One request cycle at a time; don't queue or retry a missed frame.
+                // A read-side re-pair stays within this cycle; never queue or replay a judgement.
                 int wait=OsuPolling.DelayAfter(Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                     active,sample.Unavailable);
                 await Task.Delay(wait,token);
@@ -392,7 +395,7 @@ public partial class OsuPane:UserControl {
         send=null;selected=null;activeDevice=null;motorMode=-1;displayedMode=-1;
         activePlaySeen=false;activeOsuFrame=0;tosuHeartbeat=0;
         long generation=++armEpoch;
-        telemetryReceipt=0;latestDispatchMs=latestAckMs=null;
+        telemetryReceipt=telemetryCycleStart=0;latestDispatchMs=latestAckMs=null;
         if(Dry.IsChecked!=true){
             if(preview||retiredUnverified||outputUnconfirmed||LegacyConflict()){
                 Note.Text="Закрой старый профиль LazerLink перед подключением.";return;
@@ -407,6 +410,7 @@ public partial class OsuPane:UserControl {
                     ||(x>0&&(!running||closing||stopping||wasPaused||Dry.IsChecked==true||
                         generation!=armEpoch||!activePlaySeen||!OsuJudgements.SupportsMotor(motorMode)||
                         Environment.TickCount64-activeOsuFrame>=650||!OsuPolling.IsFresh(telemetryReceipt)||
+                        !OsuPolling.IsFresh(telemetryCycleStart)||
                         LegacyConflict()||!ForegroundOsu())))
                     throw new IOException("Сеанс устройства завершён.");
                 if(!double.IsFinite(x)||x<0)throw new IOException("Некорректная сила вибрации.");
@@ -590,7 +594,7 @@ public partial class OsuPane:UserControl {
         }
         if((selected!=null || diagnostic) && !IsOwnPlay(j,scStatus)){
             RevokeLive("Личная игра не подтверждена");
-            ResetTracking();Status.Text=scStatus==8?"Просмотр реплея":"Личная игра не подтверждена";
+            ResetTracking();Status.Text=scStatus==8?"Повтор или наблюдение — вибрация отключена":"Личная игра не подтверждена";
             if(running)outputReason=Status.Text;
             return;
         }
@@ -789,7 +793,7 @@ public partial class OsuPane:UserControl {
         hits["0"]=12;Frame(700);
         Verify(a==4&&b==2,"No Fail continued misses");
         hits["0"]=25;Frame(800,8);
-        Verify(a==4&&b==2&&Status.Text=="Просмотр реплея","replay rejected");
+        Verify(a==4&&b==2&&Status.Text=="Повтор или наблюдение — вибрация отключена","replay rejected");
         hits["0"]=30;play["playerName"]="spectator";Frame(900);
         Verify(a==4&&b==2,"spectator rejected");
         play["playerName"]="tester";Frame(910,null);
