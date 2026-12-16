@@ -1,7 +1,6 @@
-PulseDeck embedded Intiface Engine 5.0.4 - third-party notices draft
+PulseDeck embedded Intiface Engine 5.0.4 - third-party notices
 Windows x64, Rust x86_64-pc-windows-gnullvm. Rust standard library copyright is provided separately.
 The Intiface source license is provided separately. The PulseDeck authentication patch is in the source repository.
-This draft comes from a nonpublic-release QA inventory. Recheck against the exact release bytes before distribution.
 
 jsonschema-regex@0.56.0 and jsonschema-value@0.56.0
 https://raw.githubusercontent.com/Stranger6667/jsonschema/1e244c994dd81a1feb7801556a813c6bf2d45dad/LICENSE

@@ -1,7 +1,7 @@
-name: QA pack exact Alpha 9 without publishing
+name: Build and verify Alpha 9 release candidate
 on:
   push:
-    branches: [check/alpha9-exact-candidate2]
+    branches: [release-prep/alpha9]
 permissions:
   contents: read
 jobs:
@@ -235,8 +235,8 @@ jobs:
           if ($stateHash -cne 'F1C730FF62A8422AFA8EABA421530DC69A3D7F19C1411480BC0ECFBAEF1284EA') { throw 'Compiled crate or link inventory changed' }
           . ./tools/IntifaceSeal.ps1
           $pins = Get-IntifacePins
-          $notices = Join-Path $env:GITHUB_WORKSPACE 'engine/embedded/rust-fork/THIRD-PARTY-NOTICES-REVIEW.txt'
-          $noticeHash = '5521E6889047386404701EFB4B76212C9450B565BC70337BCF43716C9EAB5A13'
+          $notices = Join-Path $env:GITHUB_WORKSPACE 'engine/embedded/rust-fork/THIRD-PARTY-NOTICES.txt'
+          $noticeHash = '32A7B7C21AA050FF022F331C61CD0AACF1F4E2E99DD9E3BFB5C08DB30AE24AEE'
           if ((Get-FileHash -LiteralPath $notices).Hash -cne $noticeHash) { throw 'Notice digest mismatch' }
           $toolchain = 'nightly-2026-09-28'
           $rustRoot = (rustc "+$toolchain" --print sysroot).Trim()
@@ -294,11 +294,15 @@ jobs:
           [pscustomobject]@{
             schema=1; sha=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; zipSha256=$newSha; zipBytes=(Get-Item -LiteralPath $zip).Length
             engineSha256=$j.engineSha256; sameRunEvidenceSha256=$stateHash; sealSha256=$sealHash; noticeSha256=$noticeHash
-            readmeIsQa=$true; oldQaFixtureWithoutLegacyReadme=$true; offlineStageVerified=$true; releaseOtaCompiled=$true; signed=$false; publishable=$false
+            packagedReleaseInstructions=$true; oldQaFixtureWithoutLegacyReadme=$true; offlineStageVerified=$true; releaseOtaCompiled=$true; signed=$false; published=$false
           } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'exact-candidate-qa.json') -Encoding utf8
+          $bundle = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'alpha9-release-candidate')
+          Copy-Item -LiteralPath $zip -Destination $bundle.FullName
+          Copy-Item -LiteralPath (Join-Path $out 'exact-candidate-qa.json') -Destination (Join-Path $bundle.FullName 'candidate-review.json')
+          Copy-Item -LiteralPath 'release/alpha9-gnu-proof/package.json' -Destination $bundle.FullName
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: alpha9-exact-candidate-proof
-          path: ${{ runner.temp }}/gnullvm-proof/exact-candidate-qa.json
+          name: alpha9-release-candidate
+          path: ${{ runner.temp }}/alpha9-release-candidate/
           if-no-files-found: error
           retention-days: 7

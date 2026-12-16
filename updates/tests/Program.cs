@@ -97,6 +97,7 @@ Task InspectNoticeLayout(IEnumerable<string> embedded, int noticeBytes = 1)
     return Task.CompletedTask;
 }
 await InspectNoticeLayout([]); Pass("external Central archive remains accepted");
+await InspectNoticeLayout(["\u041F\u0440\u043E\u0447\u0438\u0442\u0430\u0439.txt"]); Pass("exact Cyrillic README in an ordinary ZIP");
 await InspectNoticeLayout(engineEntries, 1512515); Pass("complete embedded archive with Rust std notice");
 foreach (var entry in engineEntries)
     await Reject("incomplete embedded archive: " + entry, () => InspectNoticeLayout(engineEntries.Where(e => e != entry)));
