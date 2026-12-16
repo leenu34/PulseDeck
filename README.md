@@ -1,13 +1,21 @@
 # PulseDeck
 
-PulseDeck is a Windows launcher for game-driven haptics. The first alpha brings the existing osu!lazer (mania / standard) and CS2 profiles into one launcher. Device selection and manual arming remain inside each profile in this alpha. No game, actuator, or update is started automatically.
+PulseDeck — одно окно для игровых профилей и тактильной обратной связи на Windows. Встроены osu!lazer (mania / standard) и CS2. Настройка игры, выбор устройства, сила, события, проверка и остановка доступны в интерфейсе PulseDeck без окон отдельных приложений LazerLink.
 
-- app/: desktop launcher.
-- profiles/: reviewed game catalog and trusted module definitions.
-- engine/: shared haptics controller under development; not connected to the alpha launcher yet.
-- updates/: signed update verification under development; OTA is not enabled in the alpha.
-- qa/: offline checks and smoke tests.
+## Первый запуск
 
-To propose a game, open a pull request. Include its documented telemetry source, privacy and safety behavior, and simulator coverage. The catalog is not a script runner. A new game must include a reviewed, bundled adapter. Do not include game files, local paths, private credentials, user data, or production signing keys.
+1. Распакуйте весь ZIP для Windows x64 и откройте PulseDeck.exe.
+2. Запустите свою игру и подготовьте локальный Intiface Central отдельно. PulseDeck не включает устройство или Intiface автоматически. Сборщик osu! при необходимости работает без видимого окна.
+3. Откройте карточку игры и сначала запустите проверку без вибрации. Для CS2 при необходимости используйте встроенную настройку GSI. Не публикуйте её локальный ключ.
+4. Чтобы включить реальный вывод, выберите устройство и подтвердите включение в активном профиле. У альфы лимит 50%; новый или сменённый профиль не включается сам.
 
-Portable ZIPs belong in GitHub Releases. Leave Windows protections enabled; do not run files from unverified sources.
+## Разработка
+
+- app/: оболочка, игровые панели, реестр профилей и управление сессией.
+- engine/: экспериментальное общее ядро маршрутизации, пока не подключено к этой альфе.
+- updates/: проверка подписанных обновлений. Канал обновлений и автоустановка пока не включены.
+- profiles/: исходная схема проверки двух раздельных приложений, оставленная для истории первой альфы.
+- qa/: проверки на имитаторе и запуск распакованной сборки.
+- tools/: сценарий сборки переносимого архива с проверкой SHA-256 исходных компонентов.
+
+Новые игры добавляются через проверенный модуль и карточку в реестре. См. [инструкцию для контрибьюторов](CONTRIBUTING.md) и [правила безопасности](SECURITY.md). ZIP публикуется через GitHub Releases. Не включайте в исходники или архив личные ключи, настройки, токены и сведения о компьютере.

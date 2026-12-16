@@ -1,0 +1,624 @@
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Controls;
+
+using System.Windows.Threading;
+using System.Text.Json.Nodes;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using Buttplug.Client;
+namespace PulseDeck.CsProfile;
+
+public partial class CsPane:UserControl {
+    readonly CsTracker tracker=new();
+    CsGsi? gsi;
+    readonly DispatcherTimer watchdog=new(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(100)};
+    long? lastFrame;
+    long epoch, nextConflictCheck;
+    const int StaleMs=3000;
+    internal string gsiDetail="GSI: ожидание CS2";
+    ButtplugClient? client;
+    bool running,closing,scanning,stopping;
+    uint? selected;
+    bool wasPaused, needsReconnect, hasFocusedRun;
+    internal int acceptedPulses, busyMissSamples;
+    readonly Queue<string> deathAckLog=new();
+    internal string outputReason="Остановлено";
+    object? activeDevice;
+    Task stopTask=Task.CompletedTask;
+    internal const double MotorLimit=.50;
+    static bool ValidMotorCommand(double x)=>double.IsFinite(x) && x>=0 && x<=MotorLimit;
+    static readonly TimeSpan CommandTimeout=TimeSpan.FromMilliseconds(1000);
+    readonly bool selfCheck;
+    Task pulse=Task.CompletedTask;
+    Task<bool>? activeDamage;
+    Func<double,Task>? send;
+    CancellationTokenSource? cancel;
+    int a,b,nextDeathRhythm;
+    bool activated, disconnectFailed, setupBusy, outputUnconfirmed;
+    Task? shutdownTask, setupTask;
+    Task scanTask=Task.CompletedTask, disconnectTask=Task.CompletedTask;
+    public CsPane(bool preview){
+        selfCheck=preview;
+        InitializeComponent();
+        Power.ValueChanged+=(_,_)=>Labels();Duration.ValueChanged+=(_,_)=>Labels();
+        foreach(var r in new[]{Dry,Good,Bad}){
+            r.Checked+=(_,_)=>LockControls();
+            r.Unchecked+=(_,_)=>LockControls();
+        }
+        Dry.IsChecked=true;
+        PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Escape){e.Handled=true;Halt(this,e);}};
+        watchdog.Tick+=(_,_)=>Watchdog(lastFrame!=null && CsForeground(), Environment.TickCount64);
+        LockControls();
+    }
+
+    public Task ActivateAsync(){
+        if(closing)throw new ObjectDisposedException(nameof(CsPane));
+        if(selfCheck || activated)return Task.CompletedTask;
+        activated=true;
+        UiLoaded(this,new RoutedEventArgs());
+        StartListener();
+        return Task.CompletedTask;
+    }
+
+    void StartListener(){
+        if(selfCheck || !activated || closing || gsi!=null)return;
+        try{
+            gsi=new CsGsi(CsGsi.ReadToken(),Receive);
+            gsi.Start();
+            gsiDetail="GSI: 127.0.0.1:37942 · жду данные";
+            Status.Text="Жду CS2";
+            Footer.Text="Начни проверку и зайди в матч CS2. Устройство не требуется.";
+            watchdog.Start();
+        }catch(Exception ex){
+            gsi?.Dispose();gsi=null;
+            Status.Text="GSI недоступен";
+            gsiDetail=ex is System.Net.Sockets.SocketException?
+                "Порт 37942 занят. Закрой отдельный LazerLink для CS2.":"Нажми «Настроить GSI» в PulseDeck.";
+            Footer.Text=gsiDetail;
+        }
+        LockControls();
+    }
+
+    public async Task DisarmAsync(){
+        await StopRun();
+        EnsureStopped();
+    }
+    void EnsureStopped(){
+        if(outputUnconfirmed || disconnectFailed)throw new IOException(
+            "Остановка Intiface не подтверждена. Останови Engine в Intiface и перезапусти PulseDeck.");
+    }
+    public Task StopAsync()=>shutdownTask ??= ShutdownAsync();
+    async Task ShutdownAsync(){
+        closing=true;
+        IsEnabled=false;
+        watchdog.Stop();
+        uiRefresh.Stop();
+        uiSave.Stop();
+        var retired=gsi;gsi=null;
+        var stopped=StopRun();
+        try{
+            retired?.Dispose();
+            await Task.WhenAll(stopped,scanTask,setupTask??Task.CompletedTask);
+        }finally{
+            uiSave.Stop();
+            try{if(retired!=null)await retired.Quiesced.WaitAsync(TimeSpan.FromSeconds(3));}finally{await Disconnect();}
+        }
+        if(!selfCheck && activated)SaveUi(null,EventArgs.Empty);
+        EnsureStopped();
+    }
+
+    void ConfigureGsi(object sender,RoutedEventArgs e){
+        if(selfCheck || !activated || closing || running || stopping || scanning || setupBusy)return;
+        setupTask=ConfigureGsiCore();
+    }
+
+    async Task ConfigureGsiCore(){
+        setupBusy=true; SetupPath.IsEnabled=false; LockControls();
+        SetupState.Text="Проверяю установку CS2…";
+        // Capture user input only after an explicit click; setup never opens another process or window.
+        string? path=SetupPath.Visibility==Visibility.Visible?SetupPath.Text.Trim():null;
+        try{
+            var output=await Task.Run(()=>GsiSetup.ConfigureFromPane(path));
+            if(closing)return;
+            SetupPath.Visibility=output.manual?Visibility.Visible:Visibility.Collapsed;
+            SetupState.Text=output.message;
+            if(output.ready)StartListener();
+        }finally{
+            setupBusy=false; SetupPath.IsEnabled=!closing;
+            if(!closing)LockControls();
+        }
+    }
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle,out uint pid);
+    static bool CsForeground(){
+        try{
+            var window=GetForegroundWindow();
+            if(window==IntPtr.Zero || GetWindowThreadProcessId(window,out var pid)==0 || pid==0)return false;
+            using var p=Process.GetProcessById((int)pid);
+            return string.Equals(p.ProcessName,"cs2",StringComparison.OrdinalIgnoreCase);
+        }catch{return false;}
+    }
+    // Older osu! builds have no shared mutex. Don't compete for a device or close other apps.
+    static bool OtherLinkRunning()=>PulseDeck.Session.LegacyGuard.IsBlocked();
+    bool Conflict(){
+        if(!OtherLinkRunning())return false;
+        if(running && selected!=null){
+            needsReconnect=true;
+            _=StopRun();
+        }
+        Note.Text="Закрой отдельные версии LazerLink, затем нажми «Найти».";
+        return true;
+    }
+
+    void Receive(JsonObject frame){
+        long generation=Interlocked.Read(ref epoch);
+        long received=Environment.TickCount64;
+        bool focused=CsForeground();
+        _=Dispatcher.InvokeAsync(()=>{
+            if(closing || gsi==null || generation!=epoch)return;
+            try{
+                // Never replay an old burst after a blocked UI, stop, re-arm or focus loss.
+                if(Environment.TickCount64-received>250){
+                    ResetTracking("Задержка GSI");return;
+                }
+                var utc=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if(frame["provider"]?["timestamp"] is not JsonValue ts || !ts.TryGetValue<long>(out var t)
+                    || t<utc-3 || t>utc+3){SourceLost("Устаревшие данные CS2","потеряны свежие данные CS2");return;}
+                UpdateGame(frame,focused && CsForeground(),received);
+            }catch{ResetTracking("Ошибка данных GSI");}
+        },DispatcherPriority.Background);
+    }
+    void Labels(){
+        PowerLabel.Text=$"{Power.Value:0} %";TimeLabel.Text=$"{Duration.Value:0} мс";
+        StartBtn.Content=running?"Запущено":Dry.IsChecked==true?"Начать проверку":"Включить вибрацию";
+    }
+    void LockControls(){
+        bool idle=!closing&&!running&&!scanning&&!stopping&&!setupBusy;
+        SetupGsi.IsEnabled=idle&&!selfCheck&&activated;
+        StartBtn.IsEnabled=idle&&!outputUnconfirmed&&!disconnectFailed&&(selfCheck || gsi!=null)&&(Good.IsChecked==true || Bad.IsChecked==true);
+        StopBtn.IsEnabled=running;
+        Dry.IsEnabled=Bad.IsEnabled=Good.IsEnabled=idle;
+        Scan.IsEnabled=idle && !outputUnconfirmed && !disconnectFailed && !selfCheck && gsi!=null;
+        Devices.IsEnabled=Scan.IsEnabled&&Devices.Items.Count>0;
+        Labels();
+    }
+    Task Disconnect(){
+        var c=client;client=null;
+        if(c==null)return disconnectTask;
+        return disconnectTask=DisconnectCore(c,disconnectTask);
+    }
+    async Task DisconnectCore(ButtplugClient c,Task prior){
+        try{
+            await prior;
+            await c.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+        }catch{
+            disconnectFailed=true;
+            Footer.Text="Остановка Intiface не подтверждена. При необходимости останови Engine в Intiface.";
+        }
+    }
+    bool ConnectedToSelection(){
+        try{
+            return client?.Connected==true && activeDevice!=null &&
+                client.Devices.Any(d=>ReferenceEquals(d,activeDevice)&&d.Index==selected);
+        }catch{return false;}
+    }
+    // SDK events arrive on a worker thread. Ignore notifications from a retired session.
+    void OnLost(ButtplugClient source,object? removed=null){
+        _=Dispatcher.InvokeAsync(()=>{
+            if(closing || !ReferenceEquals(client,source))return;
+            if(selected!=null){
+                if(removed==null || ReferenceEquals(activeDevice,removed))FaultDevice();
+                return;
+            }
+            if(scanning)return;
+            if(removed==null){
+                Devices.Items.Clear();
+                _=Disconnect();
+            }else{
+                var item=Devices.Items.OfType<System.Windows.Controls.ComboBoxItem>()
+                    .FirstOrDefault(i=>ReferenceEquals(i.Tag,removed));
+                if(item==null)return;
+                Devices.Items.Remove(item);
+            }
+            Note.Text="Связь потеряна. Нажми «Найти» для повторного подключения.";
+            LockControls();
+        });
+    }
+    void Find(object s,RoutedEventArgs e){
+        if(selfCheck || setupBusy || outputUnconfirmed || disconnectFailed || gsi==null || scanning || running || stopping || closing || !scanTask.IsCompleted || Conflict())return;
+        scanTask=FindCore();
+    }
+    async Task FindCore(){
+        if(selfCheck||gsi==null||scanning||running||stopping||closing||Conflict())return;
+        scanning=true;LockControls();Devices.Items.Clear();Note.Text="Подключение к Intiface…";
+        try{
+            await Disconnect();if(closing || disconnectFailed)return;
+            var c=client=new ButtplugClient("LazerLink CS2");
+            c.ServerDisconnect+=(_,_)=>OnLost(c);
+            c.PingTimeout+=(_,_)=>OnLost(c);
+            c.DeviceRemoved+=(_,args)=>OnLost(c,args.Device);
+            await c.ConnectAsync(new ButtplugWebsocketConnector(new Uri("ws://127.0.0.1:12345"))).WaitAsync(TimeSpan.FromSeconds(6));
+            if(!c.Devices.Any()&&!closing){
+                Note.Text="Поиск устройств…";
+                await c.StartScanningAsync().WaitAsync(TimeSpan.FromSeconds(4));
+                for(int i=0;i<60&&!closing&&!c.Devices.Any();i++)await Task.Delay(150);
+                try{await c.StopScanningAsync().WaitAsync(TimeSpan.FromSeconds(2));}catch{}
+            }
+            if(closing)return;
+            if(!c.Connected)throw new IOException();
+            foreach(var d in c.Devices.Where(d=>d.HasOutput(Buttplug.Core.Messages.OutputType.Vibrate)))
+                Devices.Items.Add(new System.Windows.Controls.ComboBoxItem{Content=$"{d.Name}  ·  #{d.Index}",Tag=d});
+            if(Devices.Items.Count==1)Devices.SelectedIndex=0;
+            Note.Text=Devices.Items.Count==0?"Нет устройств с вибрацией. Проверь Bluetooth и вкладку Devices.":"Intiface подключён. Проверь выбранное устройство.";
+        }catch{Note.Text="Нет связи. Проверь Start Engine и порт 12345.";await Disconnect();}
+        finally{scanning=false;LockControls();}
+    }
+    void StartRun(object s,RoutedEventArgs e){
+        if(closing||setupBusy||outputUnconfirmed||disconnectFailed||running||stopping||scanning||!pulse.IsCompleted||(!selfCheck && gsi==null))return;
+        if(Good.IsChecked!=true && Bad.IsChecked!=true){Footer.Text="Выбери событие: урон или смерть.";return;}
+        send=null;selected=null;activeDevice=null;
+        if(Dry.IsChecked!=true){
+            if(selfCheck || Conflict())return;
+            var item=Devices.SelectedItem as System.Windows.Controls.ComboBoxItem;
+            var c=client;
+            var d=c?.Devices.FirstOrDefault(x=>ReferenceEquals(x,item?.Tag));
+            if(d==null||c?.Connected!=true){Note.Text="Нажми «Найти» и выбери устройство.";return;}
+            selected=d.Index;activeDevice=d;
+            send=async x=>{
+                if(!ValidMotorCommand(x))throw new IOException("Недопустимая мощность для альфа-версии PulseDeck.");
+                if(!ReferenceEquals(c,client)||!ReferenceEquals(d,activeDevice)
+                    ||(x>0&&(!running||closing||stopping||wasPaused||!ConnectedToSelection()||!CsForeground())))
+                    throw new IOException("Сеанс устройства завершён.");
+                // Each command has its own deadline. Never pass the cancelled pulse token to zero.
+                using var deadline=new CancellationTokenSource(CommandTimeout);
+                try{await d.RunOutputAsync(DeviceOutput.Vibrate.Percent(x),deadline.Token).ConfigureAwait(false);}
+                catch when(x==0 && ReferenceEquals(c,client) && ReferenceEquals(d,activeDevice)){
+                    using var emergency=new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                    await d.StopAsync(emergency.Token).ConfigureAwait(false);
+                    throw;
+                }
+            };
+        }
+        Interlocked.Increment(ref epoch);
+        tracker.Reset();
+        cancel=new();running=true;wasPaused=true;hasFocusedRun=false;
+        a=b=nextDeathRhythm=0;Hits.Text=Miss.Text="0";
+        acceptedPulses=busyMissSamples=0;
+        outputReason=send==null?"Проверка без устройства":"Жду новых событий игры";
+        Footer.Text=send==null?"Проверка без вибрации. Вернись в CS2 и начни раунд.":"Реакция включена. Для остановки вернись сюда и нажми Esc.";
+        LockControls();
+    }
+    async void Halt(object s,RoutedEventArgs e)=>await StopRun();
+    Task StopRun()=>stopping?stopTask:(stopTask=DrainRun());
+    async Task DrainRun(){
+        running=false;stopping=true;cancel?.Cancel();LockControls();
+        Interlocked.Increment(ref epoch);tracker.Reset();activeDamage=null;
+        Footer.Text="Остановлено. Последние счётчики сохранены в окне.";
+        outputReason="Остановлено";
+        await pulse;
+        send=null;selected=null;activeDevice=null;
+        cancel?.Dispose();cancel=null;wasPaused=false;hasFocusedRun=false;
+        Dry.IsChecked=true;
+        if(needsReconnect){
+            Devices.Items.Clear();
+            await Disconnect();
+            needsReconnect=false;
+        }
+        stopping=false;LockControls();
+    }
+    void FaultDevice(){
+        if(needsReconnect)return;
+        needsReconnect=true;
+        _=StopRun();
+        Note.Text="Связь потеряна или команда не подтверждена. Нажми «Найти» и выбери устройство заново.";
+        Footer.Text="Реакция отключена. Если вибрация не прекратилась, останови Engine в Intiface.";
+        outputReason="Потеря связи или команда не подтверждена";
+    }
+    // Do not wait for the WPF message pump to send zero: even a stalled UI must not
+    // extend a pulse. Only the outer method updates counters and controls on the UI.
+    static async Task<(bool failed,bool acknowledged,bool zeroConfirmed,bool positiveAttempted)> Drive(Func<double,Task> command,double strength,int ms,CancellationToken token){
+        bool failed=false, acknowledged=false, zeroConfirmed=false, positiveAttempted=false;
+        Task? start=null;
+        async Task Zero(){
+            try{await command(0).WaitAsync(TimeSpan.FromMilliseconds(1600)).ConfigureAwait(false);zeroConfirmed=true;}
+            catch{failed=true;zeroConfirmed=false;}
+        }
+        try{
+            token.ThrowIfCancellationRequested();
+            var duration=Task.Delay(ms,token);
+            positiveAttempted=true;
+            start=command(strength);
+            if(await Task.WhenAny(start,duration).ConfigureAwait(false)==start)await start.ConfigureAwait(false);
+            await duration.ConfigureAwait(false);
+        }catch(OperationCanceledException) when(token.IsCancellationRequested){}catch{failed=true;}
+        finally{
+            acknowledged=start?.IsCompletedSuccessfully==true;
+            await Zero().ConfigureAwait(false);
+            if(start!=null && !acknowledged){
+                // If a positive request arrived late, issue a second zero once it settles.
+                try{await start.WaitAsync(CommandTimeout).ConfigureAwait(false);acknowledged=true;}catch{failed=true;}
+                await Zero().ConfigureAwait(false);
+            }
+        }
+        return (failed,acknowledged,zeroConfirmed && (start==null || start.IsCompleted),positiveAttempted);
+    }
+    // Alternating motor-on and OFF durations. An OFF gap only starts after
+    // Intiface acknowledges zero. The damage slider does not control these beats.
+    static (string label,int[] steps) DeathRhythm(int variant)=>variant switch{
+        1=>("три коротких + два акцента",[320,420,320,420,320,1150,660,600,380]),
+        2=>("короткий / длинный",[300,600,820,650,350,1050,760]),
+        _=>("четыре с паузами",[480,650,480,1000,480,950,480]),
+    };
+    static int DeathEnvelope(int[] steps)=>Math.Min(5000,steps.Sum()+500);
+    void RecordDeath(string detail){
+        if(deathAckLog.Count>=12)deathAckLog.Dequeue();
+        deathAckLog.Enqueue($"{DateTime.Now:HH:mm:ss}   {detail}");
+    }
+    bool CanContinueRhythm(Func<double,Task> command,long generation,CancellationToken token){
+        if(token.IsCancellationRequested || !running || stopping || closing || wasPaused ||
+            generation!=epoch || !ReferenceEquals(command,send) || lastFrame is not long frame)
+            return false;
+        return selfCheck || (Environment.TickCount64-frame<StaleMs &&
+            ConnectedToSelection() && CsForeground() && !Conflict());
+    }
+    async Task<bool> Pulse(Func<double,Task> command,CsEvent kind,CancellationToken token){
+        bool death=kind==CsEvent.Death;
+        double strength=Math.Clamp(Power.Value,5,MotorLimit*100)*(death?1:.7)/100;
+        var rhythm=death?DeathRhythm(nextDeathRhythm):
+            ("",new[]{(int)Math.Round(Math.Clamp(Duration.Value,40,250)*.7)});
+        var (label,steps)=rhythm;
+        int envelope=death?DeathEnvelope(steps):0;
+        if(death){
+            nextDeathRhythm=(nextDeathRhythm+1)%3;
+            outputReason="Смерть: "+label;
+        }
+        long generation=epoch;
+        var clock=Stopwatch.StartNew();
+        bool acknowledged=false,failed=false,finished=false;
+        string? halt=null;
+        for(int i=0;i<steps.Length;i+=2){
+            int ms=steps[i];
+            if(death){
+                if(i>0){
+                    // Game frames are dispatched at Background. Process an already queued
+                    // round/reset before continuing the rhythm from a timer continuation.
+                    try{await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background,token);}
+                    catch(OperationCanceledException){halt="остановлено";break;}
+                }
+                if(!CanContinueRhythm(command,generation,token)){
+                    halt="фокус, состояние игры или соединение изменились";break;
+                }
+                int remaining=envelope-(int)clock.ElapsedMilliseconds;
+                if(remaining<ms){halt="истёк лимит времени";break;}
+            }
+            var result=await Drive(command,strength,ms,token);
+            if(result.acknowledged){acknowledged=true;acceptedPulses++;}
+            if(result.positiveAttempted && !result.zeroConfirmed)outputUnconfirmed=true;
+            failed=result.failed || outputUnconfirmed;
+            if(death){
+                string on=result.acknowledged?"ON ACK":"ON без ACK";
+                string off=result.zeroConfirmed?"OFF ACK":"стоп не подтверждён";
+                string outcome=failed?" · ошибка команды":token.IsCancellationRequested?" · остановлено":"";
+                RecordDeath($"{label} {i/2+1}/{(steps.Length+1)/2}: {on}, {off}{outcome}");
+            }
+            if(failed||!result.acknowledged||token.IsCancellationRequested)break;
+            if(i+1==steps.Length){finished=true;break;}
+            // Drive returns only after zero completes (or faults), never schedule positives
+            // ahead of that acknowledgement. The gap also respects the same total deadline.
+            int gap=steps[i+1];
+            if(envelope-clock.ElapsedMilliseconds<gap+steps[i+2]){halt="истёк лимит времени";break;}
+            try{await Task.Delay(gap,token);}catch(OperationCanceledException){halt="остановлено в паузе между ударами";break;}
+        }
+        if(death && halt!=null)RecordDeath($"{label}: {halt}");
+        if(failed){
+            await Task.Yield(); // let the caller store this task before DrainRun awaits it
+            FaultDevice();
+        }else if(!token.IsCancellationRequested){
+            if(running && !wasPaused){
+                if(!death)outputReason="Импульс подтверждён";
+                else if(finished)outputReason="Смерть: "+label+" · подтверждено";
+                else outputReason="Ритм смерти прерван";
+            }
+            try{await Task.Delay(100,token);}catch(OperationCanceledException){}
+        }
+        return acknowledged && !failed;
+    }
+
+    // One priority hand-off, never a queue. Only the same active life can preempt damage.
+    // Wait for the acknowledged zero. A late stop must not replay death on the next life.
+    async Task ReplaceWithDeath(Task<bool> prior,Func<double,Task> command,long eventTime,
+        long generation,object? device,CancellationToken token){
+        if(!await prior || token.IsCancellationRequested || !running || stopping || closing ||
+            wasPaused || generation!=epoch || lastFrame==null ||
+            !ReferenceEquals(command,send) || !ReferenceEquals(device,activeDevice)){
+            RecordDeath("Не запущено: остановка урона или состояние игры");return;
+        }
+        if(!selfCheck && (device==null || Conflict() || !ConnectedToSelection() || !CsForeground())){
+            RecordDeath("Не запущено: фокус, устройство или конфликт");return;
+        }
+        if(Environment.TickCount64-eventTime>200){
+            busyMissSamples++;
+            outputReason="Смерть пропущена: ожидание остановки дольше 200 мс";
+            RecordDeath(outputReason);
+            return;
+        }
+        await Pulse(command,CsEvent.Death,token);
+    }
+
+    void ResetTracking(string why){
+        tracker.Reset();activeDamage=null;
+        if(running && !wasPaused)Interlocked.Increment(ref epoch);
+        wasPaused=running;
+        cancel?.Cancel();
+        Status.Text=why;
+        Mode.Text="CS2";
+        if(running)outputReason=why;
+    }
+    void FocusLost()=>SourceLost("CS2 не в фокусе","CS2 потеряла фокус");
+    void SourceLost(string status,string reason){
+        bool wasLive=running && hasFocusedRun;
+        ResetTracking(status);
+        if(wasLive){
+            _=StopRun();
+            Footer.Text=$"Реакция отключена: {reason}. Для продолжения включи её снова.";
+        }
+    }
+
+    void Watchdog(bool foreground,long now){
+        if(closing)return;
+        if(running && selected!=null){
+            if(!ConnectedToSelection()){FaultDevice();return;}
+            if(now>=nextConflictCheck){
+                nextConflictCheck=now+500;
+                if(Conflict())return;
+            }
+        }
+        if(!foreground && running && hasFocusedRun){FocusLost();return;}
+        if(lastFrame is not long previous)return;
+        long age=Math.Max(0,now-previous);
+        if(age>=StaleMs){
+            lastFrame=null;gsiDetail="GSI: нет данных более 3 с";
+            SourceLost("Нет данных CS2","нет свежих данных CS2");
+        }else{
+            gsiDetail=$"GSI: 127.0.0.1:37942 · {age} мс назад";
+            if(!foreground)FocusLost();
+        }
+    }
+    void UpdateGame(JsonObject frame,bool foreground,long now){
+        if(closing)return;
+        if(lastFrame is long prev && now-prev>=StaleMs){lastFrame=null;SourceLost("Перерыв GSI","нет свежих данных CS2");}
+        if(!foreground){FocusLost();return;}
+        var sample=tracker.Update(frame);
+        if(sample.Ignored)return;
+        lastFrame=now;
+        if(!sample.Active){ResetTracking(sample.Status);return;}
+        Status.Text=sample.Status;
+        Mode.Text=$"{sample.Hp} HP";
+        if(!running)return;
+        hasFocusedRun=true;
+        if(selected!=null && !ConnectedToSelection()){FaultDevice();return;}
+        if(sample.Reset || wasPaused){
+            // First valid packet after a boundary is the new baseline, never a trigger.
+            activeDamage=null;cancel?.Cancel();cancel?.Dispose();cancel=new();wasPaused=false;
+            outputReason="Жду нового события";
+            return;
+        }
+        if(sample.Event==CsEvent.None)return;
+        bool death=sample.Event==CsEvent.Death;
+        if(death)Miss.Text=(++b).ToString();
+        else Hits.Text=(++a).ToString();
+        if((death?Bad:Good).IsChecked!=true){outputReason="Это событие отключено";return;}
+        if(send==null){
+            outputReason="Без вибрации: "+sample.Status;
+            if(death){
+                RecordDeath($"Без вибрации: {DeathRhythm(nextDeathRhythm).label} · команды не отправлены");
+                nextDeathRhythm=(nextDeathRhythm+1)%3;
+            }
+            return;
+        }
+        if(!pulse.IsCompleted){
+            if(death && activeDamage is { } prior && ReferenceEquals(prior,pulse)){
+                long eventTime=selfCheck?Environment.TickCount64:now;
+                var old=cancel!;
+                cancel=new();activeDamage=null;
+                old.Cancel();old.Dispose();
+                outputReason="Смерть: останавливаю импульс урона";
+                pulse=ReplaceWithDeath(prior,send,eventTime,epoch,activeDevice,cancel.Token);
+                return;
+            }
+            busyMissSamples++;
+            outputReason="Без очереди: предыдущий импульс ещё активен";
+            return;
+        }
+        if(selected!=null && (Conflict() || Environment.TickCount64-now>250))return;
+        outputReason="Отправляю импульс";
+        var work=Pulse(send,sample.Event,cancel!.Token);
+        activeDamage=death?null:work;
+        pulse=work;
+    }
+
+    public async Task RunOfflineCheckAsync(){
+        // Offline only. Never read credentials, listen, connect, scan or open the game.
+        if(!selfCheck)throw new InvalidOperationException();
+        Dry.IsChecked=Good.IsChecked=Bad.IsChecked=true;
+        Power.Value=20;Duration.Value=140;
+        StartRun(this,new RoutedEventArgs());
+        var commands=new List<double>();
+        send=x=>{lock(commands)commands.Add(x);return Task.CompletedTask;};
+        long now=0;
+        var frame=JsonNode.Parse("""{"provider":{"appid":730,"steamid":"76561198000000000","timestamp":1800000000},"player":{"steamid":"76561198000000000","activity":"playing","team":"CT","state":{"health":100},"match_stats":{"deaths":0}},"map":{"name":"de_test","round":1,"phase":"live"},"round":{"phase":"live"}}""")!.AsObject();
+        void Frame(int hp,bool focused=true){
+            now+=50;
+            frame["provider"]!["timestamp"]=1800000000L+now/1000;
+            frame["player"]!["state"]!["health"]=hp;
+            UpdateGame(frame,focused,now);
+        }
+        Frame(100,false);
+        if(!running || commands.Count!=0)throw new Exception("Initial focus acquisition");
+        Frame(100);Frame(80);Frame(80);Frame(70);
+        await pulse;
+        if(a!=2 || busyMissSamples!=1 || !commands.SequenceEqual(new[]{.14,0.0}))throw new Exception("Damage");
+        Watchdog(true,now+3100);await stopTask;now+=3100;Frame(30);
+        if(running || Dry.IsChecked!=true || commands.Count!=2 || a!=2)throw new Exception("Source didn't disarm or replayed");
+        StartRun(this,new RoutedEventArgs());
+        send=x=>{lock(commands)commands.Add(x);return Task.CompletedTask;};
+        Frame(30);
+        frame["player"]!["match_stats"]!["deaths"]=1;Frame(0);Frame(0);await pulse;
+        double[] Beats(int count,double power)=>Enumerable.Range(0,count).SelectMany(_=>new[]{power,0.0}).ToArray();
+        if(b!=1 || !commands.SequenceEqual(new[]{.14,0}.Concat(Beats(4,.2))))throw new Exception("Death");
+        frame["map"]!["round"]=2;
+        Frame(100);Frame(90);Watchdog(false,now);await stopTask;
+        if(running || Dry.IsChecked!=true || commands.Count!=12 || commands.Last()!=0)throw new Exception("Focus must disarm");
+        Frame(70);if(commands.Count!=12)throw new Exception("Focus restored without manual re-arm");
+        StartRun(this,new RoutedEventArgs());
+        nextDeathRhythm=1;
+        send=x=>{lock(commands)commands.Add(x);return Task.CompletedTask;};
+        frame["map"]!["round"]=3;
+        Frame(100);Frame(78);frame["player"]!["match_stats"]!["deaths"]=2;
+        Frame(0);Frame(0);await pulse;
+        if(!commands.Skip(12).SequenceEqual(new[]{.14,0}.Concat(Beats(5,.2))))throw new Exception("Priority");
+        if(deathAckLog.Count(x=>x.Contains("ON ACK, OFF ACK"))!=9)throw new Exception("Death ACK history");
+        foreach(int variant in Enumerable.Range(0,3)){
+            var steps=DeathRhythm(variant).steps;
+            if(steps.Where((_,i)=>i%2==0).Any(x=>x<300 || x>850) ||
+                steps.Where((_,i)=>i%2!=0).Any(x=>x<400 || x>1200) ||
+                steps.Sum()<4500 || DeathEnvelope(steps)>5000)throw new Exception("Death timing budget");
+        }
+        await StopRun();
+        if(running||send!=null||Dry.IsChecked!=true)throw new Exception("Disarm");
+        Power.Value=100;
+        if(Power.Value!=50 || !ValidMotorCommand(.50) || ValidMotorCommand(.5001) || ValidMotorCommand(double.NaN))throw new Exception("Alpha power cap");
+        StartRun(this,new RoutedEventArgs());
+        commands.Clear();
+        send=x=>{lock(commands)commands.Add(x);return Task.CompletedTask;};
+        frame["map"]!["round"]=4;
+        Frame(100);Frame(80);await pulse;
+        frame["player"]!["match_stats"]!["deaths"]=3;Frame(0);await pulse;
+        if(!commands.SequenceEqual(new[]{.35,0}.Concat(Beats(4,.50))))throw new Exception("Maximum");
+        await StopRun();
+        Power.Value=20;
+        Hits.Text=Miss.Text="0";
+        Status.Text="Жду CS2";Mode.Text="CS2";
+        Footer.Text="Проверка без вибрации. Вернись в CS2 и начни раунд.";
+    }
+    public async Task RunOfflineUnconfirmedStopCheckAsync(){
+        if(!selfCheck || closing)throw new InvalidOperationException();
+        Dry.IsChecked=Good.IsChecked=Bad.IsChecked=true;
+        StartRun(this,new RoutedEventArgs());
+        send=x=>x>0?Task.CompletedTask:Task.FromException(new IOException("Mock zero failure"));
+        var frame=JsonNode.Parse("""{"provider":{"appid":730,"steamid":"76561198000000000","timestamp":1800000000},"player":{"steamid":"76561198000000000","activity":"playing","team":"CT","state":{"health":100},"match_stats":{"deaths":0}},"map":{"name":"de_test","round":1,"phase":"live"},"round":{"phase":"live"}}""")!.AsObject();
+        UpdateGame(frame,true,50);
+        frame["player"]!["state"]!["health"]=80;
+        UpdateGame(frame,true,100);
+        await pulse;
+        if(!outputUnconfirmed || StartBtn.IsEnabled)throw new Exception("Unconfirmed stop");
+        bool refused=false;
+        try{await DisarmAsync();}catch(IOException){refused=true;}
+        if(!refused)throw new Exception("Disarm concealed unconfirmed stop");
+        refused=false;
+        try{await StopAsync();}catch(IOException){refused=true;}
+        if(!refused)throw new Exception("Shutdown concealed unconfirmed stop");
+    }
+}

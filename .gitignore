@@ -22,3 +22,5 @@
 /qa/runs/
 /games/
 /shell-check-*/
+
+**/.qa/
