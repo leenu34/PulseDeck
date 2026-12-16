@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "upstream": "6d879ff831bcf175249c094ff7ada76b1dee7bc2",
+  "patchSha256": "05f1ca97f607a0d5e91cb069798f5bc2a30b923aa2352cc2e780ac61f667f06f",
+  "rustCommit": "d080e7dff1b0fc54541545252818f8cccf995d05",
+  "target": "x86_64-pc-windows-msvc",
+  "lockSha256": "eb6915b8e3694dd239e2e98279b273e37fbbc74a7b7f14eb8f4c3f360624b2bd"
+}
