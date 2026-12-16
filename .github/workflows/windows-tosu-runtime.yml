@@ -1,0 +1,39 @@
+name: Isolated tosu runtime on hosted Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'check/tosu-runtime'
+
+permissions:
+  contents: read
+
+jobs:
+  tosu-isolation:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Verify the pinned support files and writable layout without starting tosu
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
+            throw 'Fixture must run on an isolated hosted Windows runner.'
+          }
+          $zip = Join-Path $env:RUNNER_TEMP ('pulsedeck-alpha8-' + [Guid]::NewGuid().ToString('N') + '.zip')
+          Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -MaximumRedirection 3 -Uri 'https://github.com/leenu34/PulseDeck/releases/download/v0.1.0-alpha.8/PulseDeck-0.1.0-alpha.8-win-x64.zip' -OutFile $zip
+          if ((Get-Item -LiteralPath $zip).Length -ne 111537846 -or (Get-FileHash -LiteralPath $zip).Hash -cne 'A8F7130070D20230C71EBB14F3DD3C231C3C74AB95529FBB46A7E26C05393D74') {
+            throw 'Public reference ZIP did not match its pin.'
+          }
+          dotnet run --project qa/TosuRuntimeChecks/TosuRuntimeChecks.csproj -c Release -- $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Tosu runtime isolation fixture failed.' }
