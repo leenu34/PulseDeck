@@ -1,7 +1,7 @@
 name: QA verify pinned Windows import archive for Intiface
 on:
   push:
-    branches: [check/intiface-gnullvm-provenance]
+    branches: [check/intiface-gnullvm-provenance2]
 permissions:
   contents: read
 jobs:
@@ -153,7 +153,7 @@ jobs:
                   raise SystemExit("Import archive missing or ambiguous in pinned crate")
               expected = sha(bounded_read(tf, members[0], 16 * 1024**2))
               all_names = tf.getnames()
-              licenses = [f"{versioned}/{p}" for p in ("license-mit", "license-apache", "LICENSE-MIT", "LICENSE-APACHE") if f"{versioned}/{p}" in all_names]
+              licenses = [f"{versioned}/{p}" for p in ("license-mit", "license-apache-2.0", "LICENSE-MIT", "LICENSE-APACHE") if f"{versioned}/{p}" in all_names]
               if len(licenses) != 2:
                   raise SystemExit("Missing exact crate license files")
               license_proof = {p.rsplit("/", 1)[-1]: sha(bounded_read(tf, tf.getmember(p), 65536)) for p in licenses}
