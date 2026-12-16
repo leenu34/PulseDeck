@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="title description">
+  <title id="title">PulseDeck</title>
+  <desc id="description">Графитовый баннер с мятно-оранжевым сигналом. Тактильная обратная связь для osu!lazer и Counter-Strike 2.</desc>
+
+  <defs>
+    <linearGradient id="background" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#181c20"/>
+      <stop offset=".58" stop-color="#111416"/>
+      <stop offset="1" stop-color="#221d1a"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="688" x2="1107" y1="0" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8ff6d2"/>
+      <stop offset=".47" stop-color="#a1f2c5"/>
+      <stop offset="1" stop-color="#ffb872"/>
+    </linearGradient>
+    <radialGradient id="mintGlow">
+      <stop stop-color="#68e8bb" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#68e8bb" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="warmGlow">
+      <stop stop-color="#ff9d59" stop-opacity=".15"/>
+      <stop offset="1" stop-color="#ff9d59" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#a9b5b1" stroke-opacity=".14"/>
+    </pattern>
+    <clipPath id="frame"><rect x="1" y="1" width="1198" height="398" rx="26"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <path d="M0 0H1200V400H0Z" fill="url(#background)"/>
+    <ellipse cx="903" cy="180" rx="325" ry="250" fill="url(#mintGlow)"/>
+    <ellipse cx="1109" cy="302" rx="285" ry="218" fill="url(#warmGlow)"/>
+    <rect x="646" width="554" height="400" fill="url(#grid)" opacity=".55"/>
+    <path d="M620 0h26v400h-26z" fill="#141719"/>
+    <path d="M646 1v398" stroke="#889491" stroke-opacity=".24"/>
+    <path d="M0 1h1200" stroke="#a7e8d2" stroke-opacity=".07"/>
+  </g>
+  <rect x="1" y="1" width="1198" height="398" rx="26" fill="none" stroke="#39413f" stroke-width="2"/>
+
+  <g font-family="Segoe UI, system-ui, sans-serif">
+    <g transform="translate(65 64)">
+      <rect width="44" height="44" rx="12" fill="#8ff6d2"/>
+      <path d="M7 23h7l4-11 5 21 5-15 3 5h6" fill="none" stroke="#14201e" stroke-width="2.65" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text x="128" y="92" fill="#a3b3af" font-size="18" font-weight="600" letter-spacing="3.1">ИГРОВЫЕ ПРОФИЛИ</text>
+    <text x="62" y="218" fill="#f3f6f5" font-size="104" font-weight="750" letter-spacing="-5.5">Pulse<tspan fill="#8ff6d2">Deck</tspan></text>
+    <text x="67" y="271" fill="#c6d0ce" font-size="31" font-weight="450">Тактильная обратная связь</text>
+
+    <g font-size="17" font-weight="650">
+      <rect x="67" y="318" width="145" height="43" rx="11" fill="#252d2d" stroke="#42514e"/>
+      <text x="139.5" y="345" text-anchor="middle" fill="#dbebe6">Windows x64</text>
+      <rect x="226" y="318" width="139" height="43" rx="11" fill="#252d2d" stroke="#42514e"/>
+      <text x="295.5" y="345" text-anchor="middle" fill="#dbebe6">Portable ZIP</text>
+    </g>
+
+    <g>
+      <path d="M704 211H1128M911 88V316" stroke="#82918d" stroke-opacity=".33" stroke-dasharray="4 7"/>
+      <ellipse cx="911" cy="211" rx="155" ry="74" transform="rotate(-25 911 211)" fill="none" stroke="#8ff6d2" stroke-opacity=".24"/>
+      <ellipse cx="911" cy="211" rx="139" ry="99" transform="rotate(29 911 211)" fill="none" stroke="#ffb872" stroke-opacity=".24"/>
+      <ellipse cx="911" cy="211" rx="110" ry="78" transform="rotate(-25 911 211)" fill="none" stroke="#8ff6d2" stroke-opacity=".18"/>
+      <path d="M690 211h53l13-16 17 31 16-49 14 66 16-110 18 153 13-168 19 131 15-54 15 16h26l14-28 15 58 16-51 16 26 12-5h32l14-17 12 17h34"
+            fill="none" stroke="url(#signal)" stroke-opacity=".13" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M690 211h53l13-16 17 31 16-49 14 66 16-110 18 153 13-168 19 131 15-54 15 16h26l14-28 15 58 16-51 16 26 12-5h32l14-17 12 17h34"
+            fill="none" stroke="url(#signal)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="690" cy="211" r="4.3" fill="#92f5d2"/>
+      <circle cx="1090" cy="211" r="4.3" fill="#ffb872"/>
+      <circle cx="959" cy="113" r="2" fill="#83d1bc"/>
+      <circle cx="1011" cy="286" r="2" fill="#ffb872"/>
+    </g>
+
+    <g font-size="17" font-weight="650">
+      <circle cx="704" cy="67" r="4" fill="#8ff6d2"/>
+      <text x="718" y="73" fill="#dbe9e5">osu!lazer</text>
+      <circle cx="991" cy="67" r="4" fill="#ffb872"/>
+      <text x="1005" y="73" fill="#ebe1d6">Counter-Strike 2</text>
+      <text x="1115" y="353" text-anchor="end" fill="#b9c3c0" font-weight="500" letter-spacing="1.8">INTIFACE CENTRAL</text>
+    </g>
+  </g>
+</svg>
