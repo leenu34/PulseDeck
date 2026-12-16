@@ -1,7 +1,7 @@
-name: QA audit linked MinGW objects in Intiface
+name: QA collect LLVM Intiface third-party license evidence
 on:
   push:
-    branches: [check/intiface-gnullvm-members]
+    branches: [check/intiface-gnullvm-license]
 permissions:
   contents: read
 jobs:
@@ -79,7 +79,7 @@ jobs:
             $trace = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm-link.trace'
             $env:RUSTC_LOG = 'rustc_codegen_ssa::back::link=info'
             $PSNativeCommandUseErrorActionPreference = $false
-            cargo "+$toolchain" -vv rustc --locked --release --target $target -p intiface-engine --bin intiface-engine -- -C 'link-self-contained=no' -C "link-arg=-Wl,-Map,$map" -C "link-arg=-Wl,--reproduce,$repro" -C "link-arg=-Wl,--verbose" 1>$trace 2>&1
+            cargo "+$toolchain" -vv rustc --locked --release --target $target -p intiface-engine --message-format=json --bin intiface-engine -- -C 'link-self-contained=no' -C "link-arg=-Wl,-Map,$map" -C "link-arg=-Wl,--reproduce,$repro" -C "link-arg=-Wl,--verbose" 1>(Join-Path $env:RUNNER_TEMP 'pulsedeck-release-build.jsonl') 2>$trace
             if ($LASTEXITCODE -or !(Test-Path -LiteralPath $map -PathType Leaf)) { throw 'Target Engine build or map failed' }
             $engine = Join-Path $env:CARGO_TARGET_DIR "$target/release/intiface-engine.exe"
             if (!(Test-Path -LiteralPath $engine -PathType Leaf)) { throw 'Target Engine binary missing' }
@@ -186,10 +186,36 @@ jobs:
               evidence='lld-loaded-members-not-dead-stripping-proof'; licenseApproval=$false
               suspectedMemberCount=$suspect.Count; members=@($mingwMembers)
             } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out.FullName 'mingw-member-audit.json') -Encoding utf8
+            $normal = @(cargo "+$toolchain" tree --locked --target $target -p intiface-engine -e normal --prefix none --format '{p}')
+            if ($LASTEXITCODE) { throw 'Normalized runtime graph failed' }
+            $normal | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'pulsedeck-release-normal.txt') -Encoding utf8
+            $review = New-Item -Path (Join-Path $env:GITHUB_WORKSPACE 'engine-ci-output/review') -ItemType Directory -Force
+            $candidate = New-Item -Path (Join-Path $env:GITHUB_WORKSPACE 'engine-ci-output/locked-candidate') -ItemType Directory -Force
+            $fork = [ordered]@{
+              upstream='6d879ff831bcf175249c094ff7ada76b1dee7bc2'
+              patchSha256='05f1ca97f607a0d5e91cb069798f5bc2a30b923aa2352cc2e780ac61f667f06f'
+              rustCommit='d080e7dff1b0fc54541545252818f8cccf995d05'
+              target=$target
+              lockSha256='eb6915b8e3694dd239e2e98279b273e37fbbc74a7b7f14eb8f4c3f360624b2bd'
+            }
+            $engineAudit = Join-Path $candidate.FullName 'PulseDeck-IntifaceEngine.exe'
+            Copy-Item -LiteralPath $engine -Destination $engineAudit
+            Copy-Item -LiteralPath (Join-Path $upstream 'LICENSE') -Destination (Join-Path $candidate.FullName 'LICENSE-Buttplug.txt')
+            [ordered]@{
+              role='non-promoted-ci-candidate'; source=$fork; version='5.0.4'
+              authAbi='pulsedeck-auth-stdin-v1'; hardwareFreeOnly=$true; redistributionNotApproved=$true
+              sha256=$engineHash.ToLowerInvariant(); bytes=(Get-Item -LiteralPath $engine).Length
+            } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $candidate.FullName 'candidate.json') -Encoding utf8NoBOM
+            @('mode=locked',"pulse_deck_commit=$env:GITHUB_SHA","upstream_commit=$($fork.upstream)","patch_sha256=$($fork.patchSha256)","rust_commit=$($fork.rustCommit)","rust_target=$target",'rustflags=link-self-contained=no') | Set-Content -LiteralPath (Join-Path $review.FullName 'run-inputs.txt') -Encoding utf8
+            $identity | Set-Content -LiteralPath (Join-Path $review.FullName 'compiler.txt') -Encoding utf8
+            $imports | Set-Content -LiteralPath (Join-Path $review.FullName 'windows-dependents.txt') -Encoding utf8
+            python (Join-Path $env:GITHUB_WORKSPACE 'tools/Collect-IntifaceGnullvmLicenseEvidence.py')
+            if ($LASTEXITCODE) { throw 'Pinned LLVM dependency evidence failed' }
+            Copy-Item -LiteralPath (Join-Path $review.FullName 'license-evidence') -Destination $out.FullName -Recurse
           } finally { Pop-Location }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gnullvm-intiface-members
+          name: gnullvm-intiface-license-evidence
           path: ${{ runner.temp }}/gnullvm-proof/
           if-no-files-found: error
           retention-days: 7
