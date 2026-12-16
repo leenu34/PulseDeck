@@ -39,3 +39,19 @@ tester action, not an automatic binary rollback. The fixture uses a fresh runner
 and leaves cleanup to the hosted VM. These tests are evidence for the restart chain only;
 they don't replace external production release signing, pinned feed/distribution
 verification, a production readiness decision, or hardware checks.
+
+## Optional old-shortcut lane
+
+Hosted job only, when the reviewed app startup fixture is present:
+
+    ./qa/OtaWpfHosted/Run-Hosted.ps1 -IncludeStartup
+
+After the existing floor cases, three separate scopes each accept the actual .10 from
+a genuine .9 update. The harness moves all three test-feed files aside, then executes
+the same old .9 EXE path (the existing shortcut target). In the intact case the exact
+signed .10 starts, owns the sole window, renders, and acknowledges the private startup
+channel. Altering only the signed inert tosu.env (keeping the actual .10 EXE intact)
+and removing the exact successor EXE each make .9 render itself with no .10 readiness
+or fallback to another candidate. The original executable and durable accepted receipt
+must be unchanged after all three tests. This lane does not prove a previously released
+binary already includes the startup feature; production startup remains separately gated.

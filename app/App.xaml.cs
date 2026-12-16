@@ -44,11 +44,12 @@ public partial class App : Application
         }
 #endif
 #if PULSEDECK_OTA_WPF_FIXTURE
-        if(args.Length==1&&args[0] is UpdateOtaFixture.OldAction or UpdateOtaFixture.RecoveryAction)
+        if(args.Length==1&&args[0] is UpdateOtaFixture.OldAction or UpdateOtaFixture.RecoveryAction or UpdateOtaFixture.ShortcutAction)
         {
             if(UpdateOtaFixture.TryCurrent() is not {IsOld:true} fixture)
             {Shutdown(2);return;}
             if(args[0]==UpdateOtaFixture.OldAction)await RunHostedOldAsync(fixture);
+            else if(args[0]==UpdateOtaFixture.ShortcutAction)await RunHostedShortcutAsync(fixture);
             else await RunHostedRecoveryAsync(fixture);
             return;
         }
@@ -73,15 +74,19 @@ public partial class App : Application
             catch{Shutdown(4);}
             return;
         }
-        if(args.Length==1&&args[0]==UpdateReadyChannel.CandidateArgument)
+        bool forwardedStartup=args.Length==1&&args[0]==UpdateReadyChannel.ForwardCandidateArgument;
+        if(args.Length==1&&(args[0]==UpdateReadyChannel.CandidateArgument||forwardedStartup))
         {
+            bool enabled=forwardedStartup?UpdateLauncherBridge.StartupForwardingEnabled:UpdateLauncherBridge.ProductionReady;
 #if PULSEDECK_OTA_WPF_FIXTURE
             var fixture=UpdateOtaFixture.TryCurrent();
-            if(!UpdateLauncherBridge.ProductionReady&&(fixture==null||fixture.IsOld)){Shutdown(2);return;}
+            if(!enabled&&(fixture==null||fixture.IsOld)){Shutdown(2);return;}
 #else
-            if(!UpdateLauncherBridge.ProductionReady){Shutdown(2);return;}
+            if(!enabled){Shutdown(2);return;}
 #endif
-            await OpenAuthenticatedCandidateAsync();
+            // Explicit private candidate entry bypasses startup forwarding and
+            // cannot recursively launch another accepted sibling.
+            await OpenAuthenticatedCandidateAsync(forwardedStartup);
             return;
         }
         if(args.Length!=0)
@@ -191,13 +196,29 @@ public partial class App : Application
         catch{Shutdown(4);}
     }
 
-    async Task RunHostedRecoveryAsync(UpdateOtaFixture fixture)
+    async Task RunHostedShortcutAsync(UpdateOtaFixture fixture)
     {
         try
         {
-            if(!UpdateLauncherBridge.NoOpenLegacyOrGame()){Shutdown(4);return;}
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(24));
+            using var coordinator=fixture.CreateCoordinator();
+            var outcome=await UpdateLauncherBridge.TryForwardAcceptedStartupAsync(coordinator,timeout.Token);
+            fixture.WriteSignal("shortcut",outcome.ToString());
+            if(outcome==StartupForwardOutcome.Forwarded){Shutdown(0);return;}
+            if(outcome is StartupForwardOutcome.NoAcceptedSibling or StartupForwardOutcome.PreviousMayStart)
+            {await RunHostedRecoveryAsync(fixture,true);return;}
+            Shutdown(4);
+        }
+        catch{Shutdown(4);}
+    }
+
+    async Task RunHostedRecoveryAsync(UpdateOtaFixture fixture,bool shortcutFallback=false)
+    {
+        try
+        {
+            if(!SignedCandidateBoundary.GamesAndLegacyClosed()){Shutdown(4);return;}
             windowGate=UpdateWindowGate.TryAcquire(UpdateWindowGate.GuiName);
-            if(windowGate==null){Shutdown(4);return;}
+            if(windowGate==null||!SignedCandidateBoundary.GamesAndLegacyClosed()){Shutdown(4);return;}
             var main=CreateGui();
             MainWindow=main;
             HideHostedFixture(main);
@@ -205,7 +226,7 @@ public partial class App : Application
             main.Show();
             if(!await rendered.WaitAsync(TimeSpan.FromSeconds(8))||!main.IsVisible)
             {Shutdown(4);return;}
-            fixture.WriteSignal("recovery","Rendered");
+            fixture.WriteSignal(shortcutFallback?"shortcut-fallback":"recovery","Rendered");
             Shutdown(0);
         }
         catch{Shutdown(4);}
@@ -236,7 +257,7 @@ public partial class App : Application
         return new MainWindow(false,"osu",updateTransport);
     }
 
-    async Task OpenAuthenticatedCandidateAsync()
+    async Task OpenAuthenticatedCandidateAsync(bool forwardedStartup)
     {
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(14));
         try
@@ -247,6 +268,12 @@ public partial class App : Application
             using var ready=await UpdateReadyChannel.AuthorizeCandidateAsync(input,
                 TimeSpan.FromSeconds(6),limit.Token,UpdateLauncherBridge.IsExpectedWaiterParent);
             if(ready==null||!UpdateLauncherBridge.NoOpenLegacyOrGame()){Shutdown(4);return;}
+            if(forwardedStartup)
+            {
+                // AppHost already extracted and loaded this process. Do not
+                // lend its supervised cache to a later waiter or game child.
+                Environment.SetEnvironmentVariable("DOTNET_BUNDLE_EXTRACT_BASE_DIR",null);
+            }
             windowGate=UpdateWindowGate.TryAcquire(UpdateWindowGate.GuiName);
             if(windowGate==null){Shutdown(4);return;}
             var main=CreateGui();
@@ -263,8 +290,8 @@ public partial class App : Application
 #if PULSEDECK_OTA_WPF_FIXTURE
             if(fixture!=null)
             {
-                fixture.WriteSignal("candidate-attempt","Rendered");
-                if(fixture.FailBeforeReady){Shutdown(4);return;}
+                fixture.WriteSignal(forwardedStartup?"shortcut-candidate-attempt":"candidate-attempt","Rendered");
+                if(!forwardedStartup&&fixture.FailBeforeReady){Shutdown(4);return;}
             }
 #endif
             if(!await ready.ConfirmAfterRenderAsync(true,windowGate,TimeSpan.FromSeconds(4),limit.Token))
@@ -272,7 +299,7 @@ public partial class App : Application
 #if PULSEDECK_OTA_WPF_FIXTURE
             if(fixture!=null)
             {
-                fixture.WriteSignal("candidate","Ready");
+                fixture.WriteSignal(forwardedStartup?"shortcut-candidate":"candidate","Ready");
                 await Task.Delay(TimeSpan.FromSeconds(1));
                 Shutdown(0);
                 return;

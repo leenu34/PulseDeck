@@ -1,4 +1,6 @@
+using System.Security;
 using System.Security.Cryptography;
+using System.Text.Json;
 using static PulseDeck.Updates.Manifest;
 using static PulseDeck.Updates.PortablePaths;
 
@@ -26,14 +28,29 @@ public sealed class PortableUpdateCandidate
     public long ArchiveBytes { get; }
 }
 
-/// <summary>Held only by future restart code while handing off to Windows. Never starts a process.</summary>
+/// <summary>Held by the caller through a verified Windows launch. Never starts a process.</summary>
 public sealed class PortableExecutableLease : IDisposable
 {
     readonly FileStream readLock;
-    internal PortableExecutableLease(string path, FileStream readLock)
-    { ExecutablePath = path; this.readLock = readLock; }
+    readonly IDisposable? ancestorPins;
+    int disposed;
+    internal PortableExecutableLease(string version, string path, FileStream readLock, IDisposable? ancestorPins = null,
+        Manifest? acceptedIdentity = null, object? startupOrigin = null)
+    {
+        Version = version; ExecutablePath = path; this.readLock = readLock; this.ancestorPins = ancestorPins;
+        AcceptedIdentity = acceptedIdentity; StartupOrigin = startupOrigin;
+    }
+    public string Version { get; }
     public string ExecutablePath { get; }
-    public void Dispose() => readLock.Dispose();
+    internal Manifest? AcceptedIdentity { get; }
+    internal object? StartupOrigin { get; }
+    internal bool IsHeld => Volatile.Read(ref disposed) == 0;
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        try { readLock.Dispose(); }
+        finally { ancestorPins?.Dispose(); }
+    }
 }
 
 /// <summary>Side-by-side preparation only. Never closes, starts, installs, elevates, or deletes an existing version.</summary>
@@ -41,7 +58,7 @@ public sealed class PortableUpdateCoordinator : IDisposable
 {
     readonly ReleaseFeed feed;
     readonly UpdateVersion installed, baselineFloor;
-    readonly string parent;
+    readonly string installedDirectory, parent;
     readonly AcceptedUpdateFloor? floorStore;
     readonly SemaphoreSlim staging = new(1, 1);
     readonly object verificationOrigin = new();
@@ -60,7 +77,8 @@ public sealed class PortableUpdateCoordinator : IDisposable
         installed = Parse(installedVersion);
         var previous = lastAcceptedVersion is null ? installed : Parse(lastAcceptedVersion);
         baselineFloor = installed.CompareWithin(previous) >= 0 ? installed : previous;
-        parent = Path.GetDirectoryName(LocalInstall(executableDirectory))!;
+        installedDirectory = LocalInstall(executableDirectory);
+        parent = Path.GetDirectoryName(installedDirectory)!;
         this.floorStore = floorStore;
     }
 
@@ -215,10 +233,89 @@ public sealed class PortableUpdateCoordinator : IDisposable
             string sha = await HashBoundedAsync(file, candidate.ExecutableBytes, null, cancellation).ConfigureAwait(false);
             Require(sha == candidate.ExecutableSha256, "Launcher hash changed");
             cancellation.ThrowIfCancellationRequested();
-            return new(path, file);
+            return new(candidate.Version, path, file);
         }
         catch { await file.DisposeAsync().ConfigureAwait(false); throw; }
     }
+
+    /// <summary>
+    /// At normal startup, verify only the newer, already accepted local sibling.
+    /// No directory enumeration for alternatives, HTTP, writes, or process start.
+    /// A failed check means the caller should keep using its own current build.
+    /// </summary>
+    public async Task<PortableExecutableLease?> TryAcquireAcceptedStartupAsync(CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (floorStore == null) return null;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        limit.CancelAfter(TimeSpan.FromSeconds(12));
+        var token = limit.Token;
+        IDisposable? directories = null;
+        FileStream? executable = null;
+        try
+        {
+            var floor = ReadFloor();
+            if (floor.Receipt is not { } accepted || floor.Version.CompareWithin(installed) <= 0) return null;
+            var directory = CandidateDirectory(accepted.Version);
+            Require(!string.Equals(directory, installedDirectory, StringComparison.OrdinalIgnoreCase),
+                "Accepted sibling cannot be the current image directory");
+            token.ThrowIfCancellationRequested();
+            directories = PinLaunchAncestors(directory);
+            string image = Inside(directory, PortableArchive.Exe);
+            executable = OpenVerified(image);
+            // Hash the held EXE itself during full candidate verification. No
+            // gap/reopen between verification and the returned launch lease.
+            var result = await VerifyDirectoryCandidateAsync(directory, accepted.Version, token, accepted, executable)
+                .ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            var lease = new PortableExecutableLease(result.Version, result.ExecutablePath, executable, directories,
+                result.SignedArchive, verificationOrigin);
+            executable = null;
+            directories = null;
+            return lease;
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { return null; }
+        catch (Exception ex) when (IsRejectedStartupState(ex))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return null;
+        }
+        finally
+        {
+            try { executable?.Dispose(); }
+            finally { directories?.Dispose(); }
+        }
+    }
+
+    /// <summary>
+    /// Recheck a still-held startup lease before process handoff or final ACK.
+    /// Reads only the small current authenticated receipt; no ZIP scan or HTTP.
+    /// </summary>
+    public Task<bool> IsAcceptedStartupLeaseCurrentAsync(PortableExecutableLease lease,
+        CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(lease);
+        if (!lease.IsHeld || lease.AcceptedIdentity is not { } m ||
+            !ReferenceEquals(lease.StartupOrigin, verificationOrigin))
+            return Task.FromResult(false);
+        try
+        {
+            var floor = ReadFloor();
+            cancellation.ThrowIfCancellationRequested();
+            return Task.FromResult(lease.IsHeld && floor.Version.CompareWithin(installed) > 0 &&
+                floor.Receipt is { } receipt && ReleaseFeed.SameArchive(m, receipt));
+        }
+        catch (Exception ex) when (IsRejectedStartupState(ex))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return Task.FromResult(false);
+        }
+    }
+
+    static bool IsRejectedStartupState(Exception ex) =>
+        ex is IOException or InvalidDataException or CryptographicException or JsonException or
+            UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException;
 
     /// <summary>Call after a valid child READY while the inspected candidate lease is held, before the final ACK.</summary>
     public Task<bool> RecordAcceptedBeforeAckAsync(PortableUpdateCandidate candidate, CancellationToken cancellation = default)
@@ -248,16 +345,20 @@ public sealed class PortableUpdateCoordinator : IDisposable
         Require(drive.AvailableFreeSpace >= checked(need + 64L * 1024 * 1024), "Not enough space on the installation drive");
     }
 
-    async Task<PortableUpdateCandidate> VerifyDirectoryCandidateAsync(string directory, string version, CancellationToken token)
+    async Task<PortableUpdateCandidate> VerifyDirectoryCandidateAsync(string directory, string version, CancellationToken token,
+        Manifest? acceptedStartup = null, FileStream? pinnedStartupExecutable = null)
     {
         token.ThrowIfCancellationRequested();
         VerifyDirectory(directory);
         string receipt = Inside(directory, Receipt);
         var doc = await ReadBoundedAsync(Inside(receipt, Name), ManifestLimit, token).ConfigureAwait(false);
         var sig = await ReadBoundedAsync(Inside(receipt, Name + ".sig"), 64, token).ConfigureAwait(false);
-        var m = feed.Authenticate(doc, sig, installed);
+        // Historical expiry is ignored only for a local package that this user
+        // has already durably accepted, never for a staging/restart approval.
+        var m = acceptedStartup == null ? feed.Authenticate(doc, sig, installed)
+            : feed.AuthenticateHistoricalFloor(doc, sig, installed);
         Require(m.Version == version, "Signed version does not match candidate");
-        _ = CheckCandidateVersion(m, ReadFloor());
+        VerifyFloor(m, acceptedStartup);
         await using var zip = OpenVerified(Inside(receipt, m.File));
         await VerifyZipAsync(zip, m, token).ConfigureAwait(false);
         using var archive = PortableArchive.Open(zip);
@@ -268,7 +369,9 @@ public sealed class PortableUpdateCoordinator : IDisposable
         foreach (var entry in plan.Files)
         {
             string path = Inside(directory, entry.Relative);
-            await using var local = OpenVerified(path);
+            await using var ordinary = entry.Relative == PortableArchive.Exe && pinnedStartupExecutable != null
+                ? null : OpenVerified(path);
+            var local = ordinary ?? pinnedStartupExecutable!;
             Require(local.Length == entry.Zip.Length, "Candidate file length differs from signed archive");
             await using var original = entry.Zip.Open();
             string expected = await HashBoundedAsync(original, entry.Zip.Length, null, token).ConfigureAwait(false);
@@ -277,11 +380,20 @@ public sealed class PortableUpdateCoordinator : IDisposable
             if (entry.Relative == PortableArchive.Exe) { exeDigest = actual; exeBytes = entry.Zip.Length; }
         }
         token.ThrowIfCancellationRequested();
-        _ = feed.Authenticate(doc, sig, installed);
-        _ = CheckCandidateVersion(m, ReadFloor());
+        if (acceptedStartup == null) _ = feed.Authenticate(doc, sig, installed);
+        VerifyFloor(m, acceptedStartup);
         Require(exeDigest is not null, "Missing signed executable");
         return new(version, Inside(directory, PortableArchive.Exe), exeDigest!, exeBytes, m,
             new ReleaseFeed.Offer(m, doc, sig), verificationOrigin);
+    }
+
+    void VerifyFloor(Manifest m, Manifest? acceptedStartup)
+    {
+        var current = ReadFloor();
+        _ = CheckCandidateVersion(m, current);
+        if (acceptedStartup != null)
+            Require(ReleaseFeed.SameArchive(m, acceptedStartup) && current.Receipt is { } receipt &&
+                ReleaseFeed.SameArchive(m, receipt), "Accepted startup receipt changed during verification");
     }
 
     static void VerifyInventory(string root, PortableArchive.Plan plan, Manifest m, CancellationToken token)

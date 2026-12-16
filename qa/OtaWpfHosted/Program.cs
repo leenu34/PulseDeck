@@ -10,7 +10,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using PulseDeck.Updates;
 
-internal static class Program
+internal static partial class Program
 {
     const string OldVersion = "0.1.0-alpha.9", NewVersion = "0.1.0-alpha.10";
     const string Repository = "leenu34/PulseDeck";
@@ -31,7 +31,9 @@ internal static class Program
         string phase = "guard";
         try
         {
-            Need(args.Length == 2, "Fixture requires checked-out repo and fresh runner root.");
+            Need(args.Length == 2 || (args.Length == 3 && args[2] == "include-startup"),
+                "Fixture requires checked-out repo and fresh runner root, with an optional isolated startup lane.");
+            bool includeStartup = args.Length == 3;
             string repo = CanonicalDirectory(args[0]);
             string runner = CanonicalDirectory(Environment.GetEnvironmentVariable("RUNNER_TEMP")!);
             string workspace = CanonicalDirectory(Environment.GetEnvironmentVariable("GITHUB_WORKSPACE")!);
@@ -75,7 +77,9 @@ internal static class Program
             _ = Manifest.Read(manifest, signature, Repository, signer.ExportSubjectPublicKeyInfo(),
                 DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
-            foreach (var name in new[] { "valid", "bad-signature", "bad-archive", "no-ready", "blocked-floor" })
+            var names = new List<string> { "valid", "bad-signature", "bad-archive", "no-ready", "blocked-floor" };
+            if (includeStartup) names.AddRange(new[] { "shortcut-valid", "shortcut-tampered", "shortcut-missing" });
+            foreach (var name in names)
             {
                 phase = name;
                 string test = Directory.CreateDirectory(Path.Combine(cases, name)).FullName;
@@ -103,7 +107,9 @@ internal static class Program
                 using var blockedCommit = name == "blocked-floor" ? BlockFloorCommit(floorDirectory) : null;
 
                 using var caseLimit = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
-                caseLimit.CancelAfter(TimeSpan.FromSeconds(110));
+                bool shortcut = name.StartsWith("shortcut-", StringComparison.Ordinal);
+                bool successfulUpdate = name == "valid" || shortcut;
+                caseLimit.CancelAfter(TimeSpan.FromSeconds(shortcut ? 145 : 110));
                 var token = caseLimit.Token;
                 using var old = StartActual(oldExe, "--ci-ota-update", root, name + "-old");
                 int oldPid = old.Id;
@@ -114,7 +120,7 @@ internal static class Program
                     "Old-side click signal not from the exact process/version.");
                 LogObserved(name, "old outcome", oldResult.Outcome);
 
-                bool shouldStage = name is "valid" or "no-ready" or "blocked-floor";
+                bool shouldStage = successfulUpdate || (name is "no-ready" or "blocked-floor");
                 if (shouldStage)
                 {
                     Need(old.ExitCode == 0 && oldResult.Outcome == "WaitingForOriginal",
@@ -125,7 +131,7 @@ internal static class Program
                     Need(waiter.Version == OldVersion && waiter.Pid != oldPid &&
                         render.Version == NewVersion && render.Pid != oldPid && render.Pid != waiter.Pid &&
                         render.Outcome == "Rendered", "Unexpected real waiter/candidate identity or render state.");
-                    if (name is "valid" or "blocked-floor")
+                    if (successfulUpdate || name == "blocked-floor")
                     {
                         Signal attempt = await ReadSignal(signals, "floor-attempt", token);
                         Need(attempt.Pid == waiter.Pid && attempt.Version == OldVersion && attempt.Outcome == "Accepting",
@@ -141,7 +147,7 @@ internal static class Program
                         File.ReadAllBytes(Path.Combine(receipt, Manifest.Name)).AsSpan().SequenceEqual(manifest) &&
                         File.ReadAllBytes(Path.Combine(receipt, Manifest.Name + ".sig")).AsSpan().SequenceEqual(signature),
                         "Staged package, metadata or signature differs from the signed release fixture.");
-                    if (name == "valid")
+                    if (successfulUpdate)
                     {
                         Signal ready = await ReadSignal(signals, "candidate", token);
                         Need(waiter.Outcome == "CandidateStarted" && ready.Outcome == "Ready" &&
@@ -164,13 +170,18 @@ internal static class Program
                         "Rejected fixture unexpectedly staged or started a candidate.");
                 }
 
-                if (name == "valid") VerifyAcceptedFloor(floorReceipt, manifest, signature);
+                if (successfulUpdate) VerifyAcceptedFloor(floorReceipt, manifest, signature);
                 else Need(!File.Exists(floorReceipt), "Rejected handoff persisted an accepted version.");
 
                 Need(Hash(oldExe) == oldHash && Hash(Path.Combine(oldFolder, PortableArchive.Osu)) == oldTosuHash &&
                     Hash(Path.Combine(oldFolder, PortableArchive.OsuEnv)) == oldEnvHash,
                     "Previous install bytes changed.");
-                if (name != "valid")
+                if (shortcut)
+                {
+                    await ExerciseStartupShortcut(name, root, oldExe, oldHash, newFolder, newHash,
+                        floorReceipt, feed, signals, token);
+                }
+                else if (name != "valid")
                 {
                     // Deliberate external manual-recovery simulation; updater does not do this.
                     using var recovery = StartActual(oldExe, "--ci-ota-render", root, name + "-recovery");
@@ -186,6 +197,7 @@ internal static class Program
             Console.WriteLine("PASS: real alpha.9 to alpha.10 WPF handoff, two invalid package denials, " +
                 "no-ready and blocked-floor rejection, durable accepted receipt, retained bytes and four old-version launches. " +
                 "Hosted test trust only; no public feed/release/device.");
+            if (includeStartup) Console.WriteLine("PASS: verified old-shortcut forwarding and both offline fallbacks.");
             return 0;
         }
         catch (Exception ex)
@@ -263,7 +275,7 @@ internal static class Program
     {
         string parent = CanonicalDirectory(Path.GetDirectoryName(image)!);
         Need(parent.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
-            (testArgument is "--ci-ota-render" or "--ci-ota-update") &&
+            (testArgument is "--ci-ota-render" or "--ci-ota-update" or "--ci-ota-shortcut") &&
             Same(Path.GetFileName(image), PortableArchive.Exe), "Unexpected fixture executable or argument.");
         RegularFile(image);
         string extraction = Directory.CreateDirectory(Path.Combine(root, "runtime", lane)).FullName;

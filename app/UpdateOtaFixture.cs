@@ -12,7 +12,7 @@ namespace PulseDeck;
 internal sealed class UpdateOtaFixture
 {
     internal const string OldVersion="0.1.0-alpha.9", CandidateVersion="0.1.0-alpha.10";
-    internal const string OldAction="--ci-ota-update", RecoveryAction="--ci-ota-render";
+    internal const string OldAction="--ci-ota-update", RecoveryAction="--ci-ota-render", ShortcutAction="--ci-ota-shortcut";
     const string ManifestLeaf="PulseDeck-win-x64.json";
     const string ArchiveLeaf="PulseDeck-0.1.0-alpha.10-win-x64.zip";
     const string KeyName="PulseDeck.OtaFixtureSpki";
@@ -48,7 +48,7 @@ internal sealed class UpdateOtaFixture
                 Path.GetFileName(app)!="PulseDeck-v"+version)return null;
             string folder=CheckDirectory(Path.GetDirectoryName(app)!);
             string name=Path.GetFileName(folder);
-            if(name is not ("valid" or "bad-signature" or "bad-archive" or "no-ready" or "blocked-floor"))return null;
+            if(name is not ("valid" or "bad-signature" or "bad-archive" or "no-ready" or "blocked-floor" or "shortcut-valid" or "shortcut-tampered" or "shortcut-missing"))return null;
             string cases=CheckDirectory(Path.GetDirectoryName(folder)!);
             string root=CheckDirectory(Path.GetDirectoryName(cases)!);
             string leaf=Path.GetFileName(root);
@@ -75,7 +75,8 @@ internal sealed class UpdateOtaFixture
 
     internal void WriteSignal(string signal,string outcome)
     {
-        if(signal is not ("old" or "waiter" or "candidate-attempt" or "candidate" or "recovery" or "floor-attempt"))
+        if(signal is not ("old" or "waiter" or "candidate-attempt" or "candidate" or "recovery" or "floor-attempt" or
+            "shortcut" or "shortcut-fallback" or "shortcut-candidate-attempt" or "shortcut-candidate"))
             throw new InvalidDataException("Unknown fixture signal.");
         var file=Path.Combine(CheckDirectory(Signals),signal+".json");
         string pending=file+".new";

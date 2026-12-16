@@ -1,6 +1,9 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 using static PulseDeck.Updates.Manifest;
 
 namespace PulseDeck.Updates;
@@ -55,6 +58,70 @@ internal static class PortablePaths
         VerifyFile(path);
         return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, useAsync: true);
     }
+
+    // Hold normal fixed-volume ancestors through the caller's Process.Start.
+    // Open the directory entry itself and verify its canonical handle path.
+    internal static IDisposable PinLaunchAncestors(string path)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        VerifyDirectory(path);
+        string? drive = Path.GetPathRoot(path);
+        Require(Path.IsPathFullyQualified(path) && drive is { Length: 3 } && char.IsAsciiLetter(drive[0]) &&
+            drive[1] == ':' && new DriveInfo(drive).DriveType == DriveType.Fixed,
+            "Unsafe launcher directory");
+        var paths = new Stack<string>();
+        for (string? p = path; p != null; p = Path.GetDirectoryName(p)) paths.Push(p);
+        var pins = new DirectoryPins();
+        try
+        {
+            foreach (var dir in paths) pins.Pin(dir);
+            return pins;
+        }
+        catch { pins.Dispose(); throw; }
+    }
+
+    sealed class DirectoryPins : IDisposable
+    {
+        readonly List<SafeFileHandle> handles = [];
+        internal void Pin(string directory)
+        {
+            // Read only; the held handle deliberately does not share deletion.
+            var handle = CreateFileW(directory, 0x80, FileShare.Read | FileShare.Write, IntPtr.Zero,
+                FileMode.Open, 0x02000000 | 0x00200000, IntPtr.Zero);
+            try
+            {
+                Require(!handle.IsInvalid && GetFileInformationByHandleEx(handle, 9, out var tags, 8) &&
+                    (tags.Attributes & (uint)FileAttributes.Directory) != 0 &&
+                    (tags.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Device)) == 0,
+                    "Unverified launcher directory handle");
+                var canonical = new StringBuilder(32768);
+                uint length = GetFinalPathNameByHandleW(handle, canonical, (uint)canonical.Capacity, 0);
+                Require(length > 0 && length < canonical.Capacity &&
+                    string.Equals(canonical.ToString(), @"\\?\" + directory, StringComparison.OrdinalIgnoreCase),
+                    "Launcher ancestry changed during verification");
+                handles.Add(handle);
+            }
+            catch { handle.Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            for (int i = handles.Count - 1; i >= 0; --i) handles[i].Dispose();
+            handles.Clear();
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileAttributeTagInfo { public uint Attributes; public uint ReparseTag; }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share,
+        IntPtr attributes, FileMode creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int kind, out FileAttributeTagInfo data, uint length);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder path, uint length, uint flags);
 
     internal static void RequireMissing(string path)
     {

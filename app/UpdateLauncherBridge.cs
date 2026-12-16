@@ -7,6 +7,11 @@ using PulseDeck.Waiter;
 
 namespace PulseDeck;
 
+internal enum StartupForwardOutcome
+{
+    Forwarded, NoAcceptedSibling, PreviousMayStart, ExistingWindow, Unsafe
+}
+
 // Opt-in requires an explicit reviewed release change AFTER the production signed
 // feed and the complete hidden transport + rollback boundary are independently
 // verified. This is intentionally separate from presence of a public key.
@@ -14,6 +19,10 @@ internal static class UpdateLauncherBridge
 {
     internal static bool ProductionReady=>RestartDeploymentApproved&&PortableUpdateTrust.ProductionConfigured;
     static bool RestartDeploymentApproved=>false;
+    // Keep this separate: normal forwarding needs verified isolated runtime files
+    // and a bounded private extraction lifecycle, in addition to validated OTA.
+    internal static bool StartupForwardingEnabled=>false;
+    const string StartupGateName=@"Local\PulseDeck.StartupForward.v1";
 
     internal static string CompiledVersion()
     {
@@ -69,6 +78,109 @@ internal static class UpdateLauncherBridge
         string originalDirectory=Path.GetDirectoryName(proof.OriginalImage)!;
         return await new UpdateRestart(originalDirectory)
             .StartOnlyAfterExitAsync(afterExit.Grant,afterExit,token).ConfigureAwait(false);
+    }
+
+    // The calling WPF STA owns StartupGate across awaits; it does not hold the GUI
+    // singleton. The signed child must acquire the GUI singleton for itself.
+    internal static async Task<StartupForwardOutcome> TryForwardAcceptedStartupAsync(
+        PortableUpdateCoordinator coordinator,CancellationToken token)
+    {
+#if PULSEDECK_OTA_WPF_FIXTURE
+        if(!StartupForwardingEnabled&&UpdateOtaFixture.TryCurrent()?.IsOld!=true)return StartupForwardOutcome.Unsafe;
+#else
+        if(!StartupForwardingEnabled)return StartupForwardOutcome.Unsafe;
+#endif
+        try
+        {
+            using var forwarding=UpdateWindowGate.TryAcquire(StartupGateName);
+            if(forwarding==null)return StartupForwardOutcome.ExistingWindow;
+            if(!SignedCandidateBoundary.GamesAndLegacyClosed())return StartupForwardOutcome.Unsafe;
+            if(!SignedCandidateBoundary.WindowMutexFree())return StartupForwardOutcome.ExistingWindow;
+            token.ThrowIfCancellationRequested();
+
+            // Local signed receipt + exact sibling/EXE lease from the verified updater.
+            // No feed request, no staging, and no unsigned versions from command line.
+            using var installed=await coordinator.TryAcquireAcceptedStartupAsync(token);
+            token.ThrowIfCancellationRequested();
+            if(installed==null)return CanOpenOlder(StartupForwardOutcome.NoAcceptedSibling);
+            string old=RequireActualExecutable();
+            string candidateFolder=Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(old)!)!,
+                "PulseDeck-v"+installed.Version);
+            string expected=Path.Combine(candidateFolder,"PulseDeck.exe");
+            if(!Grant.ValidVersion(installed.Version)||!OriginalHandle.SamePath(expected,installed.ExecutablePath)||
+                OriginalHandle.SamePath(old,expected)||!OriginalHandle.SamePath(Path.GetPathRoot(old)!,Path.GetPathRoot(expected)!))
+                return StartupForwardOutcome.Unsafe;
+
+            if(!await coordinator.IsAcceptedStartupLeaseCurrentAsync(installed,token))
+                return CanOpenOlder(StartupForwardOutcome.NoAcceptedSibling);
+            if(!SignedCandidateBoundary.GamesAndLegacyClosed())return StartupForwardOutcome.Unsafe;
+            if(!SignedCandidateBoundary.WindowMutexFree())return StartupForwardOutcome.ExistingWindow;
+
+            // Own a fresh same-volume native cache, not the general updater's
+            // one-time cache. It retires only after this exact process has exited.
+            using var cache=UpdateStartupCache.Create(candidateFolder);
+            using var readiness=new UpdateReadyChannel();
+            var spec=new ProcessStartInfo(expected)
+            {
+                WorkingDirectory=candidateFolder,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true
+            };
+            foreach(string key in spec.Environment.Keys.ToArray())
+            {
+                string name=key.ToUpperInvariant();
+                if(name.StartsWith("DOTNET_",StringComparison.Ordinal)||name.StartsWith("CORECLR_",StringComparison.Ordinal)||
+                    name.StartsWith("COMPLUS_",StringComparison.Ordinal)||name.StartsWith("COR_",StringComparison.Ordinal))
+                    spec.Environment.Remove(key);
+            }
+            spec.Environment["PATH"]=Environment.SystemDirectory+Path.PathSeparator+
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            spec.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"]=cache.BaseDirectory;
+            spec.ArgumentList.Add(UpdateReadyChannel.ForwardCandidateArgument);
+
+            token.ThrowIfCancellationRequested();
+            if(!await coordinator.IsAcceptedStartupLeaseCurrentAsync(installed,token))
+                return CanOpenOlder(StartupForwardOutcome.NoAcceptedSibling);
+            if(!SignedCandidateBoundary.GamesAndLegacyClosed())return StartupForwardOutcome.Unsafe;
+            if(!SignedCandidateBoundary.WindowMutexFree())return StartupForwardOutcome.ExistingWindow;
+            // Do not open the old GUI if creation throws before handing back an
+            // exact process handle. It is not proof that no candidate exists.
+            var child=cache.LaunchOnce(spec);
+            if(child==null)return StartupForwardOutcome.Unsafe;
+            CandidateReadyResult outcome;
+            try
+            {
+                using var observed=OriginalHandle.FromPid(child.Id,child.StartTime.ToUniversalTime().Ticks,expected);
+                outcome=await readiness.WaitForReadyAsync(child,TimeSpan.FromSeconds(15),token,
+                    beforeAcknowledgement:ct=>SignedCandidateBoundary.GamesAndLegacyClosed()?
+                    coordinator.IsAcceptedStartupLeaseCurrentAsync(installed,ct):Task.FromResult(false));
+            }
+            catch {outcome=CandidateReadyResult.Unavailable;}
+            finally {try {child.StandardInput.Dispose();}catch{}}
+            if(outcome==CandidateReadyResult.Confirmed)
+            {
+                // Be a headless supervisor only; the verified child exclusively
+                // owns the GUI mutex. No receipt/file/forwarding gate is held
+                // while the person uses PulseDeck or updates it again.
+                readiness.Dispose();
+                installed.Dispose();
+                forwarding.Dispose();
+                // The startup timeout ends at READY, not at closing the new app.
+                await child.WaitForExitAsync(CancellationToken.None);
+                return StartupForwardOutcome.Forwarded;
+            }
+            if(token.IsCancellationRequested)return StartupForwardOutcome.Unsafe;
+            using var retired=CancellationTokenSource.CreateLinkedTokenSource(token);
+            retired.CancelAfter(TimeSpan.FromSeconds(2));
+            try{await child.WaitForExitAsync(retired.Token);}
+            catch{return StartupForwardOutcome.Unsafe;}
+            return child.HasExited?CanOpenOlder(StartupForwardOutcome.PreviousMayStart):StartupForwardOutcome.Unsafe;
+        }
+        catch{return StartupForwardOutcome.Unsafe;}
+    }
+
+    static StartupForwardOutcome CanOpenOlder(StartupForwardOutcome allowed)
+    {
+        if(!SignedCandidateBoundary.GamesAndLegacyClosed())return StartupForwardOutcome.Unsafe;
+        return SignedCandidateBoundary.WindowMutexFree()?allowed:StartupForwardOutcome.ExistingWindow;
     }
 
     internal static string RequireActualExecutable()

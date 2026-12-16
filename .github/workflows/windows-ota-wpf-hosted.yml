@@ -25,8 +25,12 @@ jobs:
           dotnet-version: '10.0.203'
       - name: Check signed upgrade and failure recovery without touching the live feed
         shell: pwsh
-        run: ./qa/OtaWpfHosted/Run-Hosted.ps1
+        run: ./qa/OtaWpfHosted/Run-Hosted.ps1 -IncludeStartup
       - name: Check accepted version ledger and exact retry
         if: "always() && !cancelled()"
         shell: pwsh
         run: dotnet run --project qa/OtaFloorChecks/OtaFloorChecks.csproj -c Release -p:PulseDeckOtaWpfFixture=true
+      - name: Check offline shortcut validation
+        if: "always() && !cancelled()"
+        shell: pwsh
+        run: dotnet run --project qa/OtaStartupChecks/OtaStartupChecks.csproj -c Release -p:PulseDeckOtaWpfFixture=true

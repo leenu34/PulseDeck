@@ -53,6 +53,7 @@ internal enum CandidateReadyResult { Confirmed, NoReady, IdentityMismatch, Inval
 internal sealed class UpdateReadyChannel : IDisposable
 {
     internal const string CandidateArgument="--pulsedeck-candidate-v1";
+    internal const string ForwardCandidateArgument="--pulsedeck-forwarded-candidate-v1";
     const string PipePrefix="PulseDeck.Ready.";
     const int BootSize=84, ReplySize=45;
     static readonly byte[] Magic="PDREADY1"u8.ToArray();

@@ -2,10 +2,8 @@ using System.Windows;
 using System.Windows.Input;
 using System.Net.Http;
 using System.Net.NetworkInformation;
-using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
-using System.Text;
 using System.Windows.Controls;
 using System.Text.Json.Nodes;
 using System.Diagnostics;
@@ -16,6 +14,7 @@ namespace PulseDeck.OsuProfile;
 public partial class OsuPane:UserControl {
     readonly HttpClient http=new(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false}){Timeout=TimeSpan.FromMilliseconds(500),MaxResponseContentBufferSize=4000000};
     Process? owner;
+    OsuTosuRuntime? tosuRuntime;
     ButtplugClient? client;
     DeviceBackend.DeviceBackendConnection? deviceConnection;
     bool strictScanUnconfirmed;
@@ -85,35 +84,37 @@ public partial class OsuPane:UserControl {
         LockControls();
         BeginUi();
         Status.Text="Проверка tosu…";
+        OsuTosuRuntime? prepared=null;
         try{
-            var payload=await Task.Run(VerifiedTosu);
-            if(closing)return;
-            if(payload==null){
-                Status.Text="Не удалось проверить tosu";
-                Footer.Text="Распакуй папку games/osu/tosu целиком из исходного ZIP.";
-                return;
-            }
-            if(AnyProcess("tosu")||LegacyConflict()||
-                IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep=>ep.Port==24050)){
-                Status.Text="Порт tosu занят";
-                Footer.Text="Закрой отдельный tosu или старый LazerLink и заново открой профиль. PulseDeck не завершает их сам.";
-                return;
-            }
-            owner=Process.Start(new ProcessStartInfo(payload){
-                WorkingDirectory=Path.GetDirectoryName(payload)!,UseShellExecute=false,CreateNoWindow=true,
-                WindowStyle=ProcessWindowStyle.Hidden
-            })??throw new IOException("tosu did not start.");
+            if(TosuConflict())return;
+            prepared=await Task.Run(()=>OsuTosuRuntime.Prepare(AppContext.BaseDirectory,life.Token));
+            if(closing || TosuConflict())return;
+            owner=prepared.Launch();
+            tosuRuntime=prepared;
+            prepared=null;
             available=true;
             focusWatch.Start();
             Footer.Text="Запусти osu!lazer отдельно и нажми «Начать проверку».";
             if(DeviceBackend.Shared.TakeGlobalDevice(requireSelection:true) is { } handoff)AdoptGlobalDevice(handoff);
             pollTask=Poll(life.Token);
-        }catch(Exception ex) when(ex is IOException or InvalidOperationException or UnauthorizedAccessException
+        }catch(OperationCanceledException) when(life.IsCancellationRequested){}
+        catch(Exception ex) when(ex is IOException or InvalidOperationException or UnauthorizedAccessException
             or System.ComponentModel.Win32Exception or NetworkInformationException or System.Security.SecurityException){
             if(closing)return;
             Status.Text="Не удалось запустить tosu";
-            Footer.Text="Проверь, что PulseDeck распакован полностью в обычную локальную папку Windows.";
-        }finally{LockControls();}
+            Footer.Text="Распакуй PulseDeck целиком в локальную папку с правом записи рядом с ней. Для временного tosu нужно 107 МБ.";
+        }finally{
+            if(prepared is { } unused)await Task.Run(unused.Dispose);
+            LockControls();
+        }
+    }
+
+    bool TosuConflict(){
+        if(!AnyProcess("tosu") && !LegacyConflict() &&
+            !IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep=>ep.Port==24050))return false;
+        Status.Text="Порт tosu занят";
+        Footer.Text="Закрой отдельный tosu или старый LazerLink и заново открой профиль. PulseDeck не завершает их сам.";
+        return true;
     }
 
     static bool AnyProcess(string name){
@@ -260,6 +261,7 @@ public partial class OsuPane:UserControl {
         await Drain(Disconnect());
         await Drain(activationTask??Task.CompletedTask);
         await Drain(pollTask);
+        bool verifiedTosuExit=owner==null;
         if(owner is { } data){
             try{
                 if(!data.HasExited){
@@ -267,8 +269,13 @@ public partial class OsuPane:UserControl {
                     await data.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(4));
                 }
                 if(!data.HasExited)throw new IOException("Не удалось завершить tosu.");
+                verifiedTosuExit=true;
             }catch(Exception ex){error??=ex;}
             finally{data.Dispose();owner=null;}
+        }
+        if(tosuRuntime is { } runtime){
+            tosuRuntime=null;
+            await Drain(Task.Run(()=>runtime.Retire(verifiedTosuExit)));
         }
         if(activated)EndUi();
         http.Dispose();
@@ -277,47 +284,6 @@ public partial class OsuPane:UserControl {
             throw new IOException("Не удалось подтвердить остановку профиля osu!lazer.",error);
     }
 
-    static string? VerifiedTosu(){
-        var root=new DirectoryInfo(AppContext.BaseDirectory);
-        for(DirectoryInfo? path=root;path!=null;path=path.Parent)
-            if(!path.Exists||(path.Attributes&FileAttributes.ReparsePoint)!=0)return null;
-        if(root.FullName.StartsWith(@"\"))return null;
-        var folder=root.FullName;
-        foreach(string part in new[]{"games","osu","tosu"}){
-            folder=Path.Combine(folder,part);
-            if(!Directory.Exists(folder)||(File.GetAttributes(folder)&FileAttributes.ReparsePoint)!=0)return null;
-        }
-        var exe=Path.Combine(folder,"tosu.exe");
-        var env=Path.Combine(folder,"tosu.env");
-        foreach(var path in new[]{exe,env})
-            if(!File.Exists(path)||(File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Device))!=0)return null;
-        using(var setup=File.OpenRead(env)){
-            if(setup.Length is <1 or >65536)return null;
-            var expected=new Dictionary<string,string>(StringComparer.Ordinal){
-                ["SERVER_IP"]="127.0.0.1",["SERVER_PORT"]="24050",["ENABLE_AUTOUPDATE"]="false",
-                ["OPEN_DASHBOARD_ON_STARTUP"]="false", ["ENABLE_INGAME_OVERLAY"]="false", ["ENABLE_KEY_OVERLAY"]="false"
-            };
-            var read=new HashSet<string>(StringComparer.Ordinal);
-            using var reader=new StreamReader(setup,new UTF8Encoding(false,true));
-            while(reader.ReadLine() is { } line){
-                var item=line.Trim();
-                if(item.Length==0||item.StartsWith('#'))continue;
-                int equals=item.IndexOf('=');
-                if(equals<1)return null;
-                var key=item[..equals].Trim();
-                var value=item[(equals+1)..].Trim();
-                if(key.Length==0||!key.All(c=>char.IsAsciiLetterUpper(c)||char.IsAsciiDigit(c)||c=='_')||
-                    !read.Add(key)||value.StartsWith('"')||value.StartsWith('\'')||value.StartsWith((char)96))return null;
-                if(expected.TryGetValue(key,out var requirement)&&value!=requirement)return null;
-                if((key is "ENABLE_INGAME_OVERLAY" or "ENABLE_KEY_OVERLAY")&&value!="false")return null;
-            }
-            if(!expected.Keys.All(read.Contains))return null;
-        }
-        using var stream=File.OpenRead(exe);
-        return stream.Length==107008232 && Convert.ToHexString(SHA256.HashData(stream))==
-            "1728C681D59E6FDBF03383D43F0D40C0AB5B35F966376808F525801328D603D1"
-            ? exe : null;
-    }
     void Labels(){
         PowerLabel.Text=$"{Power.Value:0} %";TimeLabel.Text=$"{Duration.Value:0} мс";
         StartBtn.Content=running?"Запущено":Dry.IsChecked==true?"Начать проверку":"Включить вибрацию";

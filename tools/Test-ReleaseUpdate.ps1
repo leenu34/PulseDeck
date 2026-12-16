@@ -37,7 +37,7 @@ foreach ($subdir in @('tools\ota-proof','updates\src','temp')) {
 }
 $files = @(
     'tools\ota-proof\Program.cs','tools\ota-proof\ReleaseProof.csproj',
-    'updates\src\Manifest.cs','updates\src\PortableArchive.cs','updates\src\PortablePaths.cs',
+    'updates\src\AcceptedUpdateFloor.cs','updates\src\Manifest.cs','updates\src\PortableArchive.cs','updates\src\PortablePaths.cs',
     'updates\src\PortableUpdateCoordinator.cs','updates\src\PortableUpdateTrust.cs',
     'updates\src\PulseDeck.Updates.csproj','updates\src\ReleaseFeed.cs','updates\src\UpdateVersion.cs'
 )

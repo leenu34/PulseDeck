@@ -127,6 +127,7 @@ $files = @(
     'app\OsuProfile\OsuPane.xaml.cs',
     'app\OsuProfile\OsuPlayback.cs',
     'app\OsuProfile\OsuPolling.cs',
+    'app\OsuProfile\OsuTosuRuntime.cs',
     'app\Session\LegacyGuard.cs',
     'app\Session\ProfileRegistry.cs',
     'app\Session\ProfileSessionHost.cs'
@@ -135,6 +136,7 @@ if ($WithOtaSource) {
     $files += @(
         'app\UpdateLauncherBridge.cs',
         'app\UpdateReady.cs',
+        'app\UpdateStartupCache.cs',
         'app\UpdateRestart.cs',
         'updates\waiter\Grant.cs',
         'updates\waiter\OriginalHandle.cs',

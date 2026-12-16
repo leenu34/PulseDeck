@@ -1,3 +1,5 @@
+param([switch]$IncludeStartup)
+
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or -not $IsWindows) {
@@ -32,5 +34,7 @@ $buildArgs = @('build', (Join-Path $PSScriptRoot 'OtaWpfHosted.csproj'), '-c', '
     '--artifacts-path', (Join-Path $root 'harness-artifacts'), '-o', $build, '-v', 'minimal')
 dotnet @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-dotnet (Join-Path $build 'OtaWpfHosted.dll') $repo $root
+$harnessArgs = @((Join-Path $build 'OtaWpfHosted.dll'), $repo, $root)
+if ($IncludeStartup) { $harnessArgs += 'include-startup' }
+dotnet @harnessArgs
 exit $LASTEXITCODE
