@@ -70,7 +70,9 @@ jobs:
           $bytes = (Get-Item -LiteralPath $bin).Length
           if ($digest -ine $manifest.sha256 -or $bytes -ne $manifest.bytes) { throw 'Locked candidate seal mismatch.' }
           $probeRoot = Join-Path $env:RUNNER_TEMP ('pulsedeck-ci-package-' + [Guid]::NewGuid().ToString('N'))
-          dotnet publish app/PulseDeck.csproj -c Release -r win-x64 --self-contained true -p:RuntimeFrameworkVersion=10.0.7 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:ContinuousIntegrationBuild=true -p:PulseDeckEnableEngineProbe=true "-p:PulseDeckIntifaceForkSha256=$digest" "-p:PulseDeckIntifaceForkLength=$bytes" -o $probeRoot
+          dotnet restore app/PulseDeck.csproj --source https://api.nuget.org/v3/index.json -r win-x64 -p:SelfContained=true -p:RuntimeFrameworkVersion=10.0.7 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          if ($LASTEXITCODE -ne 0) { throw 'CI-only PulseDeck restore failed.' }
+          dotnet publish app/PulseDeck.csproj -c Release -r win-x64 --self-contained true --no-restore -p:RuntimeFrameworkVersion=10.0.7 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:ContinuousIntegrationBuild=true -p:PulseDeckEnableEngineProbe=true "-p:PulseDeckIntifaceForkSha256=$digest" "-p:PulseDeckIntifaceForkLength=$bytes" -o $probeRoot
           if ($LASTEXITCODE -ne 0) { throw 'CI-only PulseDeck publish failed.' }
           $engineDir = Join-Path $probeRoot 'engine/intiface'
           [void][IO.Directory]::CreateDirectory($engineDir)

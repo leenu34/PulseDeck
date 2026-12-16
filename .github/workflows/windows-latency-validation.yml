@@ -30,7 +30,9 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP ('pulsedeck-timing-' + [Guid]::NewGuid().ToString('N'))
           $env:PULSEDECK_QA_SCRATCH = Join-Path $dir 'temp'
           [void][IO.Directory]::CreateDirectory($env:PULSEDECK_QA_SCRATCH)
-          dotnet run --project qa/LatencyChecks.csproj -c Release -- 32 40 20
+          dotnet restore qa/LatencyChecks.csproj --source https://api.nuget.org/v3/index.json
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic latency harness restore failed.' }
+          dotnet run --project qa/LatencyChecks.csproj -c Release --no-restore -- 32 40 20
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic latency or correctness check failed.' }
       - name: Validate shared osu UTF-8 decoding without a game or network
         if: "always() && !cancelled()"
