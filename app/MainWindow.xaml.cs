@@ -30,6 +30,9 @@ public partial class MainWindow : Window
     bool started, busy, closed, allowClose, processCheckFailed, blockedUntilRestart;
     string? notice;
     long noticeUntil;
+    readonly AutoProfileAttempts autoProfileAttempts=new();
+    bool autoProfileOptIn,autoProfilePreferenceLoaded,changingAutoProfilePreference;
+    const string AutoOpenProfileHelp="Откроет профиль активной игры. Не ищет устройства и не включает вибрацию.";
 
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
@@ -61,8 +64,8 @@ public partial class MainWindow : Window
             MinHeight = Math.Min(MinHeight, desktop.Height - 10);
             Width = Math.Min(Width, desktop.Width - 10);
             Height = Math.Min(Height, desktop.Height - 10);
-            timer.Tick += (_, _) => Refresh();
-            Loaded += (_, _) => timer.Start();
+            timer.Tick += LauncherTick;
+            Loaded += (_, _) => {LoadAutoOpenProfile();timer.Start();};
             Closing += HandleClose;
             Closed += (_, _) => { closed = true; timer.Stop(); };
         }
@@ -497,7 +500,160 @@ public partial class MainWindow : Window
     }
     void CloseHelp(object sender,RoutedEventArgs e)=>ShowHelp(false);
 
-    void Mount()
+
+    bool CanAutoOpenProfile()=>!preview&&autoProfileOptIn&&started&&IsLoaded&&IsVisible&&
+        WindowState!=WindowState.Minimized&&!closed&&!allowClose&&!busy&&!blockedUntilRestart&&!processCheckFailed&&
+        !profileCatalogOpening&&!deviceScanBusy&&!devicePanelClosePending&&!deviceWindowClosePending&&
+        !updateRunning&&!updateExitQueued&&!updateReleaseAttempted&&session.Active==null&&session.View==null&&
+        session.Fault==null&&ProfileView.Content==null&&Dashboard.Visibility==Visibility.Visible&&
+        LiveShell.Visibility!=Visibility.Visible&&Home.IsEnabled&&Overlay.Visibility!=Visibility.Visible&&
+        UpdateOverlay.Visibility!=Visibility.Visible&&DevicesOverlay.Visibility!=Visibility.Visible;
+
+    async void LauncherTick(object? sender,EventArgs e)
+    {
+        Refresh();
+        if(!CanAutoOpenProfile())return;
+        try
+        {
+            if(LegacyIsOpen()||ReadForegroundGame() is not { } game||
+                !AutoProfileAttempts.Eligible(game,autoProfileOptIn,true,false,
+                    game.GameId!="osu"||ReadTosuFiles()==TosuFiles.Ready))return;
+            await OpenSelectedProfileAsync(automaticGame:game);
+        }
+        catch { /* An uncertain foreground image or inaccessible process never opens a profile. */ }
+    }
+
+    static AutoGameIdentity? ReadForegroundGame()
+    {
+        IntPtr window=GetForegroundWindow();
+        if(window==IntPtr.Zero||GetWindowThreadProcessId(window,out uint pid)==0||pid==0||pid>int.MaxValue)
+            return null;
+        using var process=Process.GetProcessById((int)pid);
+        var game=ReadGameIdentity(process);
+        return GetForegroundWindow()==window&&GetWindowThreadProcessId(window,out uint again)!=0&&again==pid?game:null;
+    }
+
+    static AutoGameIdentity? ReadGameIdentity(Process process)
+    {
+        var name=process.ProcessName;
+        if(!string.Equals(name,"osu!",StringComparison.OrdinalIgnoreCase)&&
+            !string.Equals(name,"cs2",StringComparison.OrdinalIgnoreCase))return null;
+        long startedAt=process.StartTime.ToUniversalTime().Ticks;
+        var image=process.MainModule;
+        if(image==null||!FsPath.IsPathFullyQualified(image.FileName))return null;
+        string? game=null;
+        if(string.Equals(name,"osu!",StringComparison.OrdinalIgnoreCase)&&
+            string.Equals(FsPath.GetFileName(image.FileName),"osu!.exe",StringComparison.OrdinalIgnoreCase)&&
+            string.Equals(image.FileVersionInfo.ProductName,"osu!(lazer)",StringComparison.OrdinalIgnoreCase))
+            game="osu"; // stable uses the same executable name, not this official product marker.
+        else if(string.Equals(name,"cs2",StringComparison.OrdinalIgnoreCase)&&
+            image.FileName.EndsWith(@"\game\bin\win64\cs2.exe",StringComparison.OrdinalIgnoreCase))
+            game="cs2";
+        return game!=null&&!process.HasExited?new AutoGameIdentity(game,process.Id,startedAt):null;
+    }
+
+    void RememberDismissedGame()
+    {
+        if(preview||!autoProfileOptIn||session.Active is not {GameId:"osu" or "cs2"} active)return;
+        try
+        {
+            var processes=Process.GetProcessesByName(active.GameId=="osu"?"osu!":"cs2");
+            try
+            {
+                foreach(var process in processes)
+                    try
+                    {
+                        if(ReadGameIdentity(process) is { } game&&game.GameId==active.GameId)
+                            _=autoProfileAttempts.TryOnce(game);
+                    }
+                    catch { /* A game can close or recycle its window while the list is read. */ }
+            }
+            finally {foreach(var process in processes)process.Dispose();}
+        }
+        catch{}
+    }
+
+    static string AutoOpenPreferencePath()
+    {
+        string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if(!FsPath.IsPathFullyQualified(local)||new DriveInfo(FsPath.GetPathRoot(local)!).DriveType!=DriveType.Fixed)
+            throw new IOException("Нельзя открыть локальные настройки PulseDeck.");
+        return FsPath.Combine(local,"PulseDeck","open-game-profile.flag");
+    }
+
+    static void CheckAutoOpenPreferencePath(string path)
+    {
+        for(string? dir=FsPath.GetDirectoryName(path);dir!=null;dir=FsPath.GetDirectoryName(dir))
+            if(Directory.Exists(dir)&&(File.GetAttributes(dir)&(FileAttributes.ReparsePoint|FileAttributes.Device))!=0)
+                throw new IOException("Папка настроек является ссылкой.");
+        if(File.Exists(path)&&(File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Device))!=0)
+            throw new IOException("Файл настроек является ссылкой.");
+    }
+
+    void LoadAutoOpenProfile()
+    {
+        if(preview||autoProfilePreferenceLoaded)return;
+        autoProfilePreferenceLoaded=true;
+        changingAutoProfilePreference=true;
+        try
+        {
+            string path=AutoOpenPreferencePath();
+            CheckAutoOpenPreferencePath(path);
+            if(File.Exists(path))
+            {
+                using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+                autoProfileOptIn=file.Length==1&&file.ReadByte()==(byte)'1'&&file.ReadByte()==-1;
+            }
+        }
+        catch {autoProfileOptIn=false;}
+        finally
+        {
+            AutoOpenProfile.IsChecked=autoProfileOptIn;
+            AutoOpenProfile.IsEnabled=true;
+            changingAutoProfilePreference=false;
+        }
+    }
+
+    void AutoOpenProfileChanged(object sender,RoutedEventArgs e)
+    {
+        if(preview||closed||!autoProfilePreferenceLoaded||changingAutoProfilePreference)return;
+        bool enable=AutoOpenProfile.IsChecked==true;
+        autoProfileOptIn=false;
+        try
+        {
+            string path=AutoOpenPreferencePath();
+            CheckAutoOpenPreferencePath(path);
+            string folder=FsPath.GetDirectoryName(path)!;
+            Directory.CreateDirectory(folder);
+            CheckAutoOpenPreferencePath(path);
+            string temp=FsPath.Combine(folder,FsPath.GetRandomFileName());
+            bool owned=false;
+            try
+            {
+                using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                {
+                    owned=true;
+                    file.WriteByte(enable?(byte)'1':(byte)'0');
+                    file.Flush(true);
+                }
+                CheckAutoOpenPreferencePath(path);
+                File.Move(temp,path,overwrite:true);
+                owned=false;
+            }
+            finally{if(owned)try{File.Delete(temp);}catch{}}
+            autoProfileOptIn=enable;
+            AutoOpenProfileHint.Text=AutoOpenProfileHelp;
+        }
+        catch
+        {
+            changingAutoProfilePreference=true;
+            try{AutoOpenProfile.IsChecked=false;}
+            finally{changingAutoProfilePreference=false;}
+            AutoOpenProfileHint.Text="Не удалось сохранить выбор. До закрытия PulseDeck автооткрытие выключено.";
+        }
+    }
+
+    void Mount(bool focus=true)
     {
         var active=session.Active ?? throw new InvalidOperationException("Профиль не выбран.");
         ProfileHeadline.Text=active.Title;
@@ -508,7 +664,7 @@ public partial class MainWindow : Window
         Dashboard.Visibility=Visibility.Collapsed;
         LiveShell.Visibility=Visibility.Visible;
         LiveState();
-        if(!preview)GoHome.Focus();
+        if(!preview&&focus)GoHome.Focus();
     }
 
     async void RunProfile(object sender,RoutedEventArgs e)=>await OpenSelectedProfileAsync();
@@ -521,22 +677,25 @@ public partial class MainWindow : Window
         await OpenSelectedProfileAsync(withoutDevice:true,route:route);
     }
 
-    async Task OpenSelectedProfileAsync(bool withoutDevice=false,DeviceCatalogRoute? route=null)
+    async Task OpenSelectedProfileAsync(bool withoutDevice=false,DeviceCatalogRoute? route=null,AutoGameIdentity? automaticGame=null)
     {
         if(preview||busy||closed||updateRunning||deviceScanBusy||UpdateOverlay.Visibility==Visibility.Visible||DevicesOverlay.Visibility==Visibility.Visible)return;
-        string? id=route?.GameId??selected?.GameId;
+        if(automaticGame is { } initial&&(!CanAutoOpenProfile()||ReadForegroundGame()!=initial||
+            (initial.GameId=="osu"&&ReadTosuFiles()!=TosuFiles.Ready)))return;
+        string? id=automaticGame?.GameId??route?.GameId??selected?.GameId;
         if(id==null||!RefreshPinnedCatalogProfile(id)||!Start.IsEnabled)return;
         if(dashboardAction==DashboardAction.ShowTosuHelp)
         {
             Notify(tosuHelp);
             return;
         }
-        if(dashboardAction==DashboardAction.ChooseDevice&&!withoutDevice)
+        if(dashboardAction==DashboardAction.ChooseDevice&&!withoutDevice&&automaticGame==null)
         {
             ShowDevices(true,route??new DeviceCatalogRoute(id,false));
             return;
         }
         if(dashboardAction!=DashboardAction.OpenProfile&&dashboardAction!=DashboardAction.ChooseDevice)return;
+        if(automaticGame is { } queued&&(ReadForegroundGame()!=queued||!autoProfileAttempts.TryOnce(queued)))return;
         busy=true;
         Home.IsEnabled=false;
         Refresh();
@@ -545,7 +704,12 @@ public partial class MainWindow : Window
             if(LegacyIsOpen()){Notify("Закрой отдельный LazerLink и попробуй снова.");return;}
             if(!await session.SelectAsync(id,false))
             {Notify("Не удалось открыть встроенный профиль. "+session.Fault);return;}
-            Mount();
+            if(automaticGame is { } accepted&&(ReadForegroundGame()!=accepted||LegacyIsOpen()))
+            {
+                if(!await session.StopAsync())blockedUntilRestart=true;
+                return;
+            }
+            Mount(focus:automaticGame==null);
             // The profile can claim the shared catalog; stale dashboard rows cannot re-select it.
             SetDeviceRows(Array.Empty<DeviceBackend.DeviceCatalogItem>());
             ProfileNote.Text="Подготавливаю профиль…";
@@ -562,7 +726,10 @@ public partial class MainWindow : Window
                     if(session.View is CsProfile.CsPane cs)cs.ResumeGuideFromCatalog(withoutDevice,destination.SetupConfirmed);
                     else if(session.View is OsuProfile.OsuPane osu)osu.ResumeGuideFromCatalog(withoutDevice);
                 }
-                ProfileNote.Text="Стоп отключает реакцию. После потери фокуса или связи включи её снова вручную.";
+                bool deviceChosen=session.View?.FindName("Devices") is ComboBox {SelectedItem:ComboBoxItem {Tag:not null}};
+                ProfileNote.Text=automaticGame!=null&&!deviceChosen?
+                    "Устройство не выбрано. Закончи настройку игры и выбери его в профиле. Реакция выключена.":
+                    "Стоп отключает реакцию. После потери фокуса или связи включи её снова вручную.";
             }
         }
         catch
@@ -582,7 +749,11 @@ public partial class MainWindow : Window
         Refresh();
     }
 
-    async void ReturnHome(object sender,RoutedEventArgs e)=>await GoBack();
+    async void ReturnHome(object sender,RoutedEventArgs e)
+    {
+        if(!busy&&!closed)RememberDismissedGame();
+        await GoBack();
+    }
     async Task GoBack()
     {
         if(busy||closed)return;
@@ -690,6 +861,24 @@ public partial class MainWindow : Window
 
 // Presentation only. This class has no knowledge of the SDK, telemetry,
 // settings or authorization; callers pass already-observed adapter state.
+
+internal readonly record struct AutoGameIdentity(string GameId,int ProcessId,long StartedUtcTicks);
+
+internal sealed class AutoProfileAttempts
+{
+    // Bounded in memory only. Do not retry the same instance after Back, a
+    // failed open, switching windows, or PID reuse. Never write game IDs to disk.
+    readonly HashSet<AutoGameIdentity> visited=[];
+    const int MaxInstances=256;
+    static bool IsValid(AutoGameIdentity game)=>(game.GameId is "osu" or "cs2")&&
+        game.ProcessId>0&&game.StartedUtcTicks>0&&game.StartedUtcTicks<=DateTime.MaxValue.Ticks;
+
+    internal static bool Eligible(AutoGameIdentity candidate,bool optedIn,bool dashboardVisible,bool blocked,bool tosuReady)
+        =>optedIn&&dashboardVisible&&!blocked&&IsValid(candidate)&&(candidate.GameId!="osu"||tosuReady);
+
+    internal bool TryOnce(AutoGameIdentity game)=>IsValid(game)&&visited.Count<MaxInstances&&visited.Add(game);
+}
+
 internal enum GuidedStage { Game, Device, Start }
 
 internal readonly record struct GuidedProgress(GuidedStage Stage,bool GameDone,bool DeviceDone,bool Started,bool DrySkip)

@@ -212,7 +212,13 @@
       <TextBlock Text="Настройки и помощь" FontSize="25" FontWeight="SemiBold"/>
       <CheckBox x:Name="AutoPick" Foreground="#F0F5F7" IsChecked="True" Margin="0,22,0,4" FontSize="16" Cursor="Hand"
          VerticalContentAlignment="Center" Checked="AutoChanged" Unchecked="AutoChanged" Content=" Выбирать профиль по активному окну игры"/>
-      <TextBlock Style="{StaticResource Minor}" TextWrapping="Wrap" LineHeight="20" Text="Работает на главном экране до закрытия лаунчера. Меняется только выделение карточки: профиль и устройство сами не запустятся."/>
+      <TextBlock Style="{StaticResource Minor}" TextWrapping="Wrap" LineHeight="20" Text="Меняется только выделение карточки на главном экране."/>
+      <CheckBox x:Name="AutoOpenProfile" Foreground="#F0F5F7" IsChecked="False" IsEnabled="False"
+                Margin="0,13,0,4" FontSize="16" Cursor="Hand" VerticalContentAlignment="Center"
+                Checked="AutoOpenProfileChanged" Unchecked="AutoOpenProfileChanged"
+                Content=" Открывать профиль при запуске игры"/>
+      <TextBlock x:Name="AutoOpenProfileHint" Style="{StaticResource Minor}" TextWrapping="Wrap" LineHeight="20"
+                 Text="Откроет профиль активной игры. Не ищет устройства и не включает вибрацию."/>
       <Border Height="1" Background="#353741" Margin="0,19"/>
       <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#86F4CC" Text="Первый запуск"/>
       <TextBlock FontSize="15" Margin="0,8,0,0" Foreground="#D9DDE5" TextWrapping="Wrap" LineHeight="22"
