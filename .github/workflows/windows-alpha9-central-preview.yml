@@ -1,0 +1,53 @@
+name: Alpha 9 Central preview packaging
+on:
+  push:
+    branches: [check/alpha9-central-preview]
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'leenu34/PulseDeck'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Pack and smoke test Central-only preview
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'central-preview-nuget'
+          $baseline = Join-Path $env:RUNNER_TEMP 'alpha8-pinned.zip'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --max-filesize 111537846 --max-time 150 'https://github.com/leenu34/PulseDeck/releases/download/v0.1.0-alpha.8/PulseDeck-0.1.0-alpha.8-win-x64.zip' --output $baseline
+          if ($LASTEXITCODE -or (Get-Item -LiteralPath $baseline).Length -ne 111537846 -or (Get-FileHash -LiteralPath $baseline).Hash -cne 'A8F7130070D20230C71EBB14F3DD3C231C3C74AB95529FBB46A7E26C05393D74') { throw 'Baseline mismatch' }
+          $config = Join-Path $env:RUNNER_TEMP 'central-preview.nuget.config'
+          '<configuration><packageSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>' | Set-Content -LiteralPath $config -Encoding utf8
+          dotnet restore app/PulseDeck.csproj -r win-x64 -p:SelfContained=true -p:RuntimeFrameworkVersion=10.0.7 -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Configuration=Release -p:PulseDeckReleaseOtaEnabled=false -p:PulseDeckEnableEngineProbe=false -p:PulseDeckOtaWpfFixture=false --configfile $config --packages $env:NUGET_PACKAGES --disable-build-servers
+          if ($LASTEXITCODE) { throw 'Pinned dependency restore failed' }
+          ./tools/Pack.ps1 -InputZip $baseline -Tag central-preview -WithOtaSource -WithEmbeddedSource
+          $zip = 'release/central-preview/PulseDeck-0.1.0-alpha.9-win-x64.zip'
+          ./tools/Pack.ps1 -VerifyOnly -InputZip $zip
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zip).ProviderPath)
+          try {
+            if (@($archive.Entries | Where-Object { $_.FullName -match '(?i)(^|/)(intiface-engine\.exe|intiface-embedded)(/|$)' }).Count -ne 0) { throw 'Embedded engine unexpectedly found' }
+          } finally { $archive.Dispose() }
+          $out = New-Item -Path (Join-Path $env:RUNNER_TEMP 'central-preview-output') -ItemType Directory
+          $name = 'PulseDeck-0.1.0-alpha.9-CENTRAL-PREVIEW-NO-OTA-win-x64.zip'
+          Copy-Item -LiteralPath $zip -Destination (Join-Path $out.FullName $name)
+          (Get-FileHash -LiteralPath (Join-Path $out.FullName $name)).Hash | Set-Content -LiteralPath (Join-Path $out.FullName 'SHA256.txt') -Encoding ascii
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: central-preview-no-ota-review-only
+          path: ${{ runner.temp }}/central-preview-output/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
