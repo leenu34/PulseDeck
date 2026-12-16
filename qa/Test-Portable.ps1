@@ -4,6 +4,7 @@ param(
  [Parameter(Mandatory)][string]$Archive,
  [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
  [Parameter(Mandatory)][string]$ExtractedRoot,
+ [switch]$Integrated,
  [switch]$Smoke
 )
 Set-StrictMode -Version Latest
@@ -39,6 +40,26 @@ $wanted=@('PulseDeck.exe','profiles/games.json','Info/LICENSE.TXT','Info/THIRD-P
 foreach($id in 'osu','cs2'){
  foreach($f in 'buttplug-license.txt','newtonsoft.json-license.txt','LICENSE.TXT','THIRD-PARTY-NOTICES.TXT'){$wanted+="games/$id/Info/$f"}
 }
+if($Integrated){
+ $pins=@{
+  'games/osu/tosu/tosu.exe'=$pins['games/osu/tosu/tosu.exe']
+  'games/osu/tosu/tosu.env'=$pins['games/osu/tosu/tosu.env']
+  'Info/tosu-source.zip'=$pins['games/osu/Info/tosu-source.zip']
+  'Info/tosu-LGPL.txt'=$pins['games/osu/Info/tosu-LGPL.txt']
+  'Info/GPL-3.txt'=$pins['games/osu/Info/GPL-3.txt']
+  'Info/LICENSE.TXT'='D7A68596AB69B06F51CA278A6545148E4269A9381C26D597C13DF5D88E08CF5B'
+  'Info/THIRD-PARTY-NOTICES.TXT'='6D15E10A101C6BFFF2AB4429ED061BF76C456FC4B23AD6B03E0D0F8377148A21'
+  'Info/Desktop-Microsoft.WindowsDesktop.App.versions.txt'='9A692B481D9763DC213885F96E3139B5A5EB4E8BD2798F13BA0D66029AD3A735'
+  'Info/buttplug-license.txt'='327D899390E3440E594938E26C8F07EE82B8151C42535500256337D023AE3ABD'
+  'Info/newtonsoft.json-license.txt'='B98A397897FF55F76CDDC380041507A95A896B2946E0188703BF0496793D6516'
+ }
+ $wanted=@('PulseDeck.exe','Прочитай.txt')+@($pins.Keys)
+ $source=@('App.xaml','App.xaml.cs','MainWindow.xaml','MainWindow.xaml.cs','PulseDeck.csproj',
+   'CsProfile/CsGsi.cs','CsProfile/CsPane.Ui.cs','CsProfile/CsPane.xaml','CsProfile/CsPane.xaml.cs','CsProfile/CsSetup.cs',
+   'OsuProfile/OsuPane.Ui.cs','OsuProfile/OsuPane.xaml','OsuProfile/OsuPane.xaml.cs',
+   'Session/LegacyGuard.cs','Session/ProfileRegistry.cs','Session/ProfileSessionHost.cs')
+ foreach($item in $source){$wanted+="Info/src/app/$item"}
+}
 $seen=@{}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $z=[IO.Compression.ZipFile]::OpenRead($archive)
@@ -69,14 +90,27 @@ try{
 foreach($item in $wanted){Check ($seen.ContainsKey($item)) "missing entry: $item"}
 $expanded=@(Get-ChildItem -LiteralPath $base -File -Recurse -Force)
 Check ($expanded.Count -eq $seen.Count) 'extra extracted files'
-$catalog=Get-Content -Raw -LiteralPath "$base\profiles\games.json" -Encoding UTF8|ConvertFrom-Json
-Check ($catalog.schemaVersion -eq 1) 'wrong catalog schema'
-foreach($id in 'osu','cs2'){
- $one=@($catalog.games|Where-Object id -eq $id)
- Check ($one.Count -eq 1) "missing/duplicate game $id"
- $module=$one[0].module.Replace('\','/')
- Check ($module.StartsWith("games/$id/") -and $pins.ContainsKey($module) -and $module.EndsWith('.exe') -and $module -notmatch '/tosu/') "bad profile module $id"
- if($id -eq 'cs2'){Check ($one[0].setup.Replace('\','/') -ceq 'games/cs2-setup/Настроить CS2.exe') 'CS2 setup path'}
+if($Integrated){
+ Check ($seen.Count -eq $wanted.Count) 'unexpected integrated payload'
+ $repo=Split-Path -Parent $PSScriptRoot
+ foreach($item in $source){
+  $file=Join-Path $repo "app/$item"
+  Plain $file
+  $fromZip=[IO.File]::ReadAllText((Join-Path $base "Info/src/app/$item"))
+  $fromTree=[IO.File]::ReadAllText($file)
+  Check (($fromZip -replace '\r\n',"`n") -ceq ($fromTree -replace '\r\n',"`n")) "source mismatch: $item"
+ }
+ Check (@($seen.Keys | Where-Object {$_ -match '(?i)LazerLink[^/]*\.exe$|/cs2-setup/'}).Count -eq 0) 'legacy program in integrated ZIP'
+}else{
+ $catalog=Get-Content -Raw -LiteralPath "$base\profiles\games.json" -Encoding UTF8|ConvertFrom-Json
+ Check ($catalog.schemaVersion -eq 1) 'wrong catalog schema'
+ foreach($id in 'osu','cs2'){
+  $one=@($catalog.games|Where-Object id -eq $id)
+  Check ($one.Count -eq 1) "missing/duplicate game $id"
+  $module=$one[0].module.Replace('\','/')
+  Check ($module.StartsWith("games/$id/") -and $pins.ContainsKey($module) -and $module.EndsWith('.exe') -and $module -notmatch '/tosu/') "bad profile module $id"
+  if($id -eq 'cs2'){Check ($one[0].setup.Replace('\','/') -ceq 'games/cs2-setup/Настроить CS2.exe') 'CS2 setup path'}
+ }
 }
 "PASS archive, pins, notices, profile routes, clean paths: $($seen.Count) files"
 if(!$Smoke){return}
@@ -110,6 +144,7 @@ function Render([string]$gameBase,[string]$name,[string]$tab){
  Check (($image.Length -gt 4096) -and ([Convert]::ToHexString([byte[]]$image[0..7]) -eq '89504E470D0A1A0A')) "invalid PNG $name"
  $w=[Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($image,16))
  $h=[Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($image,20))
+ Check ($w -eq 1080 -and $h -eq 664) "unexpected viewport $name"
  "PASS $name exit=0 " + $w+'x'+$h+' '+$png
 }
 Render $base 'osu' ''
@@ -119,4 +154,14 @@ Render $fixture 'missing' ''
 Check ((Digest "$run\cs2.png") -ne (Digest "$run\osu.png")) 'identical profile views'
 Check ((Digest "$run\help.png") -ne (Digest "$run\osu.png")) 'identical help view'
 Check ((Digest "$run\missing.png") -ne (Digest "$run\osu.png")) 'no missing-module indication'
+if($Integrated){
+ foreach($tab in 'osu-pane','cs2-pane','switch'){Render $base $tab $tab}
+ $images=@('osu','cs2','help','osu-pane','cs2-pane','missing') | ForEach-Object { Digest "$run\$_.png" }
+ Check (@($images|Sort-Object -Unique).Count -eq 6) 'one or more preview panes missing'
+ Check ((Digest "$run\switch.png") -eq (Digest "$run\osu-pane.png")) 'switch failed to return to the initial disarmed osu view'
+}
+foreach($entry in $seen.GetEnumerator()){
+ Check ((Digest (Join-Path $base $entry.Key)) -eq $entry.Value) "preview modified payload $($entry.Key)"
+}
+Check (@(Get-ChildItem -LiteralPath $base -File -Recurse -Force).Count -eq $seen.Count) 'preview left unexpected files'
 "PASS isolated alpha smoke; no live module, game, device or update test"

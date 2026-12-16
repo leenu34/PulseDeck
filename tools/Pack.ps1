@@ -198,8 +198,13 @@ try {
     try {
         foreach ($r in $manifest) {
             $entry = 'PulseDeck/' + $r.File.Replace('\','/')
-            $zipFile = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($out,"$dest\$($r.File)",$entry,[IO.Compression.CompressionLevel]::Optimal)
+            $zipFile = $out.CreateEntry($entry,[IO.Compression.CompressionLevel]::Optimal)
             $zipFile.LastWriteTime = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
+            $sourceStream = [IO.File]::OpenRead("$dest\$($r.File)")
+            try {
+                $destination = $zipFile.Open()
+                try { $sourceStream.CopyTo($destination) } finally { $destination.Dispose() }
+            } finally { $sourceStream.Dispose() }
         }
     } finally { $out.Dispose() }
     $extract = "$work\Проверка ZIP"
