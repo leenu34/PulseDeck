@@ -1,13 +1,17 @@
 [CmdletBinding()]
 param(
     [ValidateSet('review', 'locked')][string]$Mode = 'review',
-    [switch]$ReviewCompile
+    [switch]$ReviewCompile,
+    [switch]$LicenseEvidence
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ARCH -ne 'X64' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
     throw 'Embedded Engine build is restricted to a manually dispatched, GitHub-hosted Windows x64 runner.'
+}
+if ($LicenseEvidence -and $Mode -ne 'locked') {
+    throw 'License evidence requires the already reviewed locked Engine build.'
 }
 $root = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
 $source = Join-Path $root 'engine-ci-work/upstream'
@@ -54,11 +58,19 @@ RequireHash $patch $patchPin
 Checked 'git' @('-C',$source,'apply','--check',$patch) | Out-Null
 Checked 'git' @('-C',$source,'apply',$patch) | Out-Null
 
+# Raw build messages contain paths and build-script environment data. Only the
+# sanitized evidence collector output goes under the review artifact.
+$evidenceBuild = Join-Path $env:RUNNER_TEMP 'pulsedeck-release-build.jsonl'
+$evidenceGraph = Join-Path $env:RUNNER_TEMP 'pulsedeck-release-normal.txt'
+if ($LicenseEvidence -and ((Test-Path -LiteralPath $evidenceBuild) -or
+    (Test-Path -LiteralPath $evidenceGraph))) { throw 'License evidence inputs must be new.' }
+
 WritePlain (Join-Path $review 'run-inputs.txt') @(
     "mode=$Mode", "pulse_deck_commit=$($env:GITHUB_SHA)", "upstream_commit=$sourcePin",
     "patch_sha256=$patchPin", "published_seed_crate_sha256=$publishedCrate",
     "rust_toolchain=$toolchain", "rust_commit=$compilerPin", "rust_target=$target", "rustflags=$($env:RUSTFLAGS)",
-    "backend=pulsedeck-auth-stdin-v1", 'ble_enabled=false', 'not_a_release=true'
+    "backend=pulsedeck-auth-stdin-v1", 'ble_enabled=false', 'not_a_release=true',
+    "license_evidence=$($LicenseEvidence.IsPresent.ToString().ToLowerInvariant())"
 )
 
 Checked 'rustup' @('toolchain','install',$toolchain,'--profile','minimal') | Out-Host
@@ -137,7 +149,16 @@ try {
         'buttplug_transport_websocket_tungstenite','--lib','pulsedeck_preupgrade_policy_without_io') | Out-Host
     Checked 'cargo' @("+$toolchain",'test','--locked','--target',$target,'-p','intiface-engine',
         '--lib','pulsedeck_sdl_is_never_registered_and_flag_is_refused') | Out-Host
-    Checked 'cargo' @("+$toolchain",'build','--locked','--release','-p','intiface-engine','--target',$target) | Out-Host
+    if ($LicenseEvidence) {
+        $releaseJson = @(Checked 'cargo' @("+$toolchain",'build','--locked','--release','-p',
+            'intiface-engine','--target',$target,'--message-format=json'))
+        WritePlain $evidenceBuild $releaseJson
+        $runtimeGraph = @(Checked 'cargo' @("+$toolchain",'tree','--locked','--offline','--target',$target,
+            '-p','intiface-engine','-e','normal,no-proc-macro','--prefix','none','--charset','ascii'))
+        WritePlain $evidenceGraph $runtimeGraph
+    } else {
+        Checked 'cargo' @("+$toolchain",'build','--locked','--release','-p','intiface-engine','--target',$target) | Out-Host
+    }
     RequireHash $lock $lockSha
     $exe = Join-Path $env:CARGO_TARGET_DIR "$target/release/intiface-engine.exe"
 
@@ -186,5 +207,10 @@ try {
         'Before release: audit dependency notices, run authenticated hardware-free integration,',
         'and approve the exact artifact hash independently. Do not fetch it from the product at runtime.'
     )
+    if ($LicenseEvidence) {
+        # The Windows runner already has Python 3.11+; never install packages.
+        # Run after producing the exact candidate descriptor and PE import evidence.
+        Checked 'python.exe' @('-I','-B',(Join-Path $root 'tools/Collect-IntifaceLicenseEvidence.py')) | Out-Host
+    }
 }
 finally { Pop-Location }

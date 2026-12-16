@@ -16,6 +16,11 @@ on:
         description: Also compile on the first review run; only evidence is uploaded in review mode.
         default: true
         required: true
+      license_evidence:
+        type: boolean
+        description: Collect review-only dependency notices from the exact locked release build.
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -49,8 +54,9 @@ jobs:
         env:
           ENGINE_MODE: ${{ inputs.mode }}
           ENGINE_REVIEW_COMPILE: ${{ inputs.review_compile }}
+          ENGINE_LICENSE_EVIDENCE: ${{ inputs.license_evidence }}
         run: |
-          ./engine/embedded/rust-fork/Build-HostedWindows.ps1 -Mode $env:ENGINE_MODE -ReviewCompile:($env:ENGINE_REVIEW_COMPILE -eq 'true')
+          ./engine/embedded/rust-fork/Build-HostedWindows.ps1 -Mode $env:ENGINE_MODE -ReviewCompile:($env:ENGINE_REVIEW_COMPILE -eq 'true') -LicenseEvidence:($env:ENGINE_LICENSE_EVIDENCE -eq 'true')
       - name: Install .NET for the locked candidate smoke fixture
         if: "success() && inputs.mode == 'locked'"
         uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
