@@ -1,7 +1,7 @@
-name: QA build of alternate Windows Intiface Engine
+name: QA inventory of linked Intiface archives
 on:
   push:
-    branches: [check/intiface-gnullvm-engine]
+    branches: [check/intiface-gnullvm-audit]
 permissions:
   contents: read
 jobs:
@@ -100,10 +100,37 @@ jobs:
               engineSha256=$engineHash; engineBytes=(Get-Item -LiteralPath $engine).Length
               mapSha256=$mapHash; imports=$imports; zeroRadioSmoke=$true; redistributionApproved=$false
             } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out.FullName 'engine-smoke.json') -Encoding utf8
+            $libraryRows = @(Get-Content -LiteralPath $map | ForEach-Object {
+              if ($_ -match '(?i)^\s*[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+\d+\s+(.+?\.(?:a|rlib|lib))\([^)]+\)(?::.*)?\s*$') { $Matches[1] }
+            } | Sort-Object -Unique)
+            if ($libraryRows.Count -lt 5) { throw 'Link map format yielded no useful archive inventory' }
+            $sdkAbsolute = (Resolve-Path -LiteralPath $sdkRoot).ProviderPath
+            $compilerRoot = (rustc "+$toolchain" --print sysroot).Trim()
+            if ($LASTEXITCODE -or !(Test-Path -LiteralPath $compilerRoot -PathType Container)) { throw 'Rust sysroot unavailable' }
+            $targetAbsolute = (Resolve-Path -LiteralPath $env:CARGO_TARGET_DIR).ProviderPath
+            $archiveInventory = foreach ($row in $libraryRows) {
+              $name = [IO.Path]::GetFileName($row.Trim().Replace('/','\'))
+              if ($name -notmatch '^[A-Za-z0-9_.+-]+\.(?:a|rlib|lib)$') { throw 'Unrecognized library name' }
+              $origin = 'unresolved'
+              $digest = $null
+              if ([IO.Path]::IsPathFullyQualified($row) -and (Test-Path -LiteralPath $row -PathType Leaf)) {
+                $full = (Resolve-Path -LiteralPath $row).ProviderPath
+                $origin = if ($full.StartsWith("$sdkAbsolute\",[StringComparison]::OrdinalIgnoreCase)) { 'llvm-mingw' }
+                   elseif ($full.StartsWith("$compilerRoot\",[StringComparison]::OrdinalIgnoreCase)) { 'rust-sysroot' }
+                   elseif ($full.StartsWith("$targetAbsolute\",[StringComparison]::OrdinalIgnoreCase)) { 'cargo-build' }
+                   else { 'outside-pins' }
+                if ($origin -in @('llvm-mingw','rust-sysroot')) { $digest = (Get-FileHash -LiteralPath $full).Hash }
+              }
+              [pscustomobject]@{ archive = $name; source = $origin; sourceSha256 = $digest }
+            }
+            $archiveInventory = @($archiveInventory | Sort-Object archive,source,sourceSha256 -Unique)
+            $archiveInventory | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $out.FullName 'linked-archive-inventory.json') -Encoding utf8
+            if (@($archiveInventory | Where-Object { $_.source -eq 'outside-pins' -or $_.archive -match '(?i)^(libcmt|libvcruntime|libucrt)\.lib$' }).Count -ne 0) { throw 'Unexpected library outside the pinned roots' }
+
           } finally { Pop-Location }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gnullvm-intiface-engine-smoke
-          path: ${{ runner.temp }}/gnullvm-proof/engine-smoke.json
+          name: gnullvm-intiface-link-audit
+          path: ${{ runner.temp }}/gnullvm-proof/
           if-no-files-found: error
           retention-days: 7
