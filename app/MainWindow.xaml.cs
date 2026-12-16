@@ -270,7 +270,7 @@ public partial class MainWindow : Window
             !ready?tosuHelp:
             dashboardAction==DashboardAction.ChooseDevice?"Устройство можно выбрать заранее. Реакция пока выключена.":
             "Открой профиль. Реакция включается отдельно внутри профиля.";
-        Start.IsEnabled=dashboardAction!=DashboardAction.None;
+        Start.IsEnabled=dashboardAction!=DashboardAction.None&&(!preview||dashboardAction!=DashboardAction.ShowTosuHelp);
         StartTitle.Text=busy?"Открываю профиль…":blockedUntilRestart?"Нужен перезапуск":legacy?"Закрой отдельный LazerLink":
             dashboardAction switch
             {
