@@ -1,7 +1,7 @@
-name: QA inventory of linked Intiface archives
+name: QA inventory of Windows Intiface linker inputs
 on:
   push:
-    branches: [check/intiface-gnullvm-audit]
+    branches: [check/intiface-gnullvm-audit2]
 permissions:
   contents: read
 jobs:
@@ -75,7 +75,8 @@ jobs:
             $env:RANLIB_x86_64_pc_windows_gnullvm = Join-Path $sdkBin 'llvm-ranlib.exe'
             $env:VERGEN_IDEMPOTENT = '1'
             $map = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm.map'
-            cargo "+$toolchain" rustc --locked --release --target $target -p intiface-engine --bin intiface-engine -- -C 'link-self-contained=no' -C "link-arg=-Wl,-Map,$map"
+            $repro = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm-inputs.tar'
+            cargo "+$toolchain" rustc --locked --release --target $target -p intiface-engine --bin intiface-engine -- -C 'link-self-contained=no' -C "link-arg=-Wl,-Map,$map" -C "link-arg=-Wl,--reproduce,$repro"
             if ($LASTEXITCODE -or !(Test-Path -LiteralPath $map -PathType Leaf)) { throw 'Target Engine build or map failed' }
             $engine = Join-Path $env:CARGO_TARGET_DIR "$target/release/intiface-engine.exe"
             if (!(Test-Path -LiteralPath $engine -PathType Leaf)) { throw 'Target Engine binary missing' }
@@ -101,32 +102,32 @@ jobs:
               mapSha256=$mapHash; imports=$imports; zeroRadioSmoke=$true; redistributionApproved=$false
             } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out.FullName 'engine-smoke.json') -Encoding utf8
             $libraryRows = @(Get-Content -LiteralPath $map | ForEach-Object {
-              if ($_ -match '(?i)^\s*[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+\d+\s+(.+?\.(?:a|rlib|lib))\([^)]+\)(?::.*)?\s*$') { $Matches[1] }
+              if ($_ -match '(?i)^\s*[0-9a-f]{8,16}\s+[0-9a-f]{8,16}\s+\d+\s+(.+?\.(?:a|rlib|lib))\([^)]+\)(?::.*)?\s*$') { $Matches[1] }
             } | Sort-Object -Unique)
-            if ($libraryRows.Count -lt 5) { throw 'Link map format yielded no useful archive inventory' }
-            $sdkAbsolute = (Resolve-Path -LiteralPath $sdkRoot).ProviderPath
-            $compilerRoot = (rustc "+$toolchain" --print sysroot).Trim()
-            if ($LASTEXITCODE -or !(Test-Path -LiteralPath $compilerRoot -PathType Container)) { throw 'Rust sysroot unavailable' }
-            $targetAbsolute = (Resolve-Path -LiteralPath $env:CARGO_TARGET_DIR).ProviderPath
-            $archiveInventory = foreach ($row in $libraryRows) {
-              $name = [IO.Path]::GetFileName($row.Trim().Replace('/','\'))
-              if ($name -notmatch '^[A-Za-z0-9_.+-]+\.(?:a|rlib|lib)$') { throw 'Unrecognized library name' }
-              $origin = 'unresolved'
-              $digest = $null
-              if ([IO.Path]::IsPathFullyQualified($row) -and (Test-Path -LiteralPath $row -PathType Leaf)) {
-                $full = (Resolve-Path -LiteralPath $row).ProviderPath
-                $origin = if ($full.StartsWith("$sdkAbsolute\",[StringComparison]::OrdinalIgnoreCase)) { 'llvm-mingw' }
-                   elseif ($full.StartsWith("$compilerRoot\",[StringComparison]::OrdinalIgnoreCase)) { 'rust-sysroot' }
-                   elseif ($full.StartsWith("$targetAbsolute\",[StringComparison]::OrdinalIgnoreCase)) { 'cargo-build' }
-                   else { 'outside-pins' }
-                if ($origin -in @('llvm-mingw','rust-sysroot')) { $digest = (Get-FileHash -LiteralPath $full).Hash }
-              }
-              [pscustomobject]@{ archive = $name; source = $origin; sourceSha256 = $digest }
-            }
-            $archiveInventory = @($archiveInventory | Sort-Object archive,source,sourceSha256 -Unique)
-            $archiveInventory | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $out.FullName 'linked-archive-inventory.json') -Encoding utf8
-            if (@($archiveInventory | Where-Object { $_.source -eq 'outside-pins' -or $_.archive -match '(?i)^(libcmt|libvcruntime|libucrt)\.lib$' }).Count -ne 0) { throw 'Unexpected library outside the pinned roots' }
-
+            # Map rows can identify only an object. The local reproduction tar
+            # inventories every actual linker input, a conservative superset
+            # of archives with selected members. Never expose the tar or paths.
+            if (!(Test-Path -LiteralPath $repro -PathType Leaf) -or (Get-Item -LiteralPath $repro).Length -gt 3GB) { throw 'Bounded linker input archive unavailable' }
+            $tarNames = @(tar.exe -tf $repro)
+            if ($LASTEXITCODE) { throw 'Link input inventory failed' }
+            $records = @(foreach ($e in $tarNames) {
+              $row = $e.Replace('\','/')
+              if ($row -notmatch '(?i)/([a-z0-9_.+-]+\.(?:a|rlib|lib))$') { continue }
+              $name = $Matches[1]
+              $origin = if ($row -match '(?i)/llvm-mingw-20261215-ucrt-x86_64/') { 'llvm-mingw' }
+                elseif ($row -match '(?i)/toolchains/nightly-2026-09-28-x86_64-pc-windows-msvc/') { 'rust-sysroot' }
+                elseif ($row -match '(?i)/intiface-gnullvm-target/') { 'cargo-build' }
+                elseif ($row -match '(?i)/rustc[0-9a-z]+/') { 'rustc-temporary' }
+                else { 'unresolved' }
+              [pscustomobject]@{ archive = $name; source = $origin; appearsInMap = @($libraryRows | Where-Object { [IO.Path]::GetFileName($_.Replace('/','\')) -ieq $name }).Count -gt 0 }
+            })
+            if ($records.Count -lt 5 -or @($records | Where-Object source -eq 'llvm-mingw').Count -lt 1) { throw 'Link inventory too incomplete' }
+            if (@($records | Where-Object { $_.archive -match '(?i)^(libcmt|libvcruntime|libucrt)\.lib$' }).Count -ne 0) { throw 'Unexpected MSVC static archive' }
+            [pscustomobject]@{
+              schema=2; exactEngineSha256=$engineHash; mapSha256=$mapHash
+              evidence='lld-input-archive-superset'; licenseApproval=$false; mapArchiveRows=$libraryRows.Count
+              inputArchives=@($records | Sort-Object archive,source,appearsInMap -Unique)
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $out.FullName 'linked-archive-inventory.json') -Encoding utf8
           } finally { Pop-Location }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
