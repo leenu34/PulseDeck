@@ -150,8 +150,17 @@ try {
     Checked 'cargo' @("+$toolchain",'test','--locked','--target',$target,'-p','intiface-engine',
         '--lib','pulsedeck_sdl_is_never_registered_and_flag_is_refused') | Out-Host
     if ($LicenseEvidence) {
-        $releaseJson = @(Checked 'cargo' @("+$toolchain",'build','--locked','--release','-p',
-            'intiface-engine','--target',$target,'--message-format=json'))
+        $map = Join-Path $env:RUNNER_TEMP 'pulsedeck-link-review.map'
+        $rsp = Join-Path $env:RUNNER_TEMP 'pulsedeck-link-review.rsp'
+        if ((Test-Path -LiteralPath $map) -or (Test-Path -LiteralPath $rsp)) {
+            throw 'Unexpected pre-existing reviewer linker evidence.'
+        }
+        $releaseJson = @(Checked 'cargo' @("+$toolchain",'rustc','--locked','--release','-p',
+            'intiface-engine','--bin','intiface-engine','--target',$target,'--message-format=json',
+            '--','-C',"link-arg=/MAP:$map",'-C',"link-arg=/LINKREPROFULLPATHRSP:$rsp"))
+        if (!(Test-Path -LiteralPath $map -PathType Leaf) -or !(Test-Path -LiteralPath $rsp -PathType Leaf)) {
+            throw 'The linker did not emit both requested evidence files.'
+        }
         WritePlain $evidenceBuild $releaseJson
         $runtimeGraph = @(Checked 'cargo' @("+$toolchain",'tree','--locked','--offline','--target',$target,
             '-p','intiface-engine','-e','normal,no-proc-macro','--prefix','none','--charset','ascii'))
