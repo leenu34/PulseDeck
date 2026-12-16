@@ -30,7 +30,7 @@ jobs:
       - name: Private child readiness fixture
         if: "always() && !cancelled()"
         shell: pwsh
-        run: dotnet run --project qa/UpdateReadyMock/UpdateReadyMock.csproj -c Release
+        run: ./qa/UpdateReadyMock/Run-Isolated.ps1
       - name: Confirmed clean exit and test-only candidate start
         if: "always() && !cancelled()"
         shell: pwsh
