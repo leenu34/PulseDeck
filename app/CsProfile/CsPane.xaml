@@ -323,7 +323,14 @@
               <Button x:Name="SetupGsi" DockPanel.Dock="Right" Click="ConfigureGsi" Margin="8,0,0,0" Padding="10,5" Content="Настроить GSI"/>
               <TextBlock FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" Text="Интеграция CS2"/>
             </DockPanel>
-            <TextBlock x:Name="SetupState" Style="{StaticResource hint}" Margin="0,6,0,0" Text="Настройка CS2 доступна здесь, без отдельной программы."/>
+                        <WrapPanel Margin="0,7,0,0">
+              <Button x:Name="SpeedGsi" Content="Ускорить GSI" Click="AccelerateGsi" Padding="10,5" Margin="0,0,6,4"
+                      ToolTip="Только базовый конфиг PulseDeck. Сохранит локальную копию. После изменения перезапусти CS2."/>
+              <Button x:Name="RestoreGsi" Content="Вернуть базовый GSI" Click="RestoreGsiSpeed" Padding="10,5" Margin="0,0,0,4"
+                      ToolTip="Восстановит локальную копию, созданную при ускорении. После изменения перезапусти CS2."/>
+            </WrapPanel>
+            <TextBlock x:Name="SetupState" Style="{StaticResource hint}" Margin="0,2,0,0"
+                       Text="Новое подключение использует быстрый GSI. Для старого конфига выбери «Ускорить GSI»; понадобится перезапуск игры."/>
             <TextBox x:Name="SetupPath" Visibility="Collapsed" Margin="0,8,0,0" Padding="8,5" Background="#202234" Foreground="#FFFFFF"
                      AutomationProperties.Name="Папка игры CS2" ToolTip="Вставь полный путь к папке Counter-Strike Global Offensive."/>
           </StackPanel>

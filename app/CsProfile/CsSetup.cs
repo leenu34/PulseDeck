@@ -10,8 +10,10 @@ using Microsoft.Win32;
 
 namespace PulseDeck.CsProfile;
 internal static class GsiSetup {
+ internal enum Action { Configure, Accelerate, Restore }
  
  const string CfgName = "gamestate_integration_lazerlink_cs2.cfg";
+ internal const string BackupSuffix = ".pulsedeck-backup";
  static readonly Encoding Utf8 = new UTF8Encoding(false);
  static readonly Regex Hex = new Regex(@"\A[0-9A-Fa-f]{64}\z");
  static readonly Regex CfgKey = new Regex(@"""token""[ \t]+""([0-9A-Fa-f]{64})""");
@@ -26,8 +28,8 @@ internal static class GsiSetup {
   var key=new byte[32]; using(var rng=RandomNumberGenerator.Create())rng.GetBytes(key);
   return BitConverter.ToString(key).Replace("-","").ToLowerInvariant();
  }
- static string Template(string key) {
-  return "\"LazerLink CS2\"\r\n{\r\n    \"uri\" \"http://127.0.0.1:37942/gsi\"\r\n    \"timeout\" \"2.0\"\r\n    \"buffer\" \"0.1\"\r\n    \"throttle\" \"0.1\"\r\n    \"heartbeat\" \"1.0\"\r\n    \"auth\"\r\n    {\r\n        \"token\" \""+key+"\"\r\n    }\r\n    \"data\"\r\n    {\r\n        \"provider\" \"1\"\r\n        \"map\" \"1\"\r\n        \"round\" \"1\"\r\n        \"player_id\" \"1\"\r\n        \"player_state\" \"1\"\r\n        \"player_match_stats\" \"1\"\r\n    }\r\n}\r\n";
+ static string Template(string key,bool fast) {
+  return "\"LazerLink CS2\"\r\n{\r\n    \"uri\" \"http://127.0.0.1:37942/gsi\"\r\n    \"timeout\" \"2.0\"\r\n    \"buffer\" \""+(fast?"0.02":"0.1")+"\"\r\n    \"throttle\" \""+(fast?"0.04":"0.1")+"\"\r\n    \"heartbeat\" \"1.0\"\r\n    \"auth\"\r\n    {\r\n        \"token\" \""+key+"\"\r\n    }\r\n    \"data\"\r\n    {\r\n        \"provider\" \"1\"\r\n        \"map\" \"1\"\r\n        \"round\" \"1\"\r\n        \"player_id\" \"1\"\r\n        \"player_state\" \"1\"\r\n        \"player_match_stats\" \"1\"\r\n    }\r\n}\r\n";
  }
  static string Normalize(string s) { return Regex.Replace(s.Trim(),@"[ \t]*\r?\n[ \t]*","\n"); }
  static bool SafeAncestors(string path) {
@@ -36,51 +38,103 @@ internal static class GsiSetup {
   return true;
  }
  static bool Reparse(string path) { return (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0; }
- static string SmallText(string path,long max) {
-  if(Reparse(path)||new FileInfo(path).Length>max)throw new IOException("Существующий файл слишком большой или является ссылкой.");
-  return File.ReadAllText(path);
+ static byte[] ReadBounded(string path,int max){
+  if(Reparse(path))throw new IOException("Существующий файл является ссылкой.");
+  using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+  if(input.Length>max)throw new IOException("Существующий файл слишком большой.");
+  var bytes=new byte[(int)input.Length];input.ReadExactly(bytes);
+  if(input.ReadByte()!=-1)throw new IOException("Размер существующего файла изменился.");
+  return bytes;
  }
- static void CreateNew(string path,string content) {
+ static string SmallText(string path,int max)=>Utf8.GetString(ReadBounded(path,max)).TrimStart('\uFEFF'); static void CreateNew(string path,string content)=>CreateNew(path,Utf8.GetBytes(content));
+ static void CreateNew(string path,byte[] content) {
   var stage=Path.Combine(Path.GetDirectoryName(path)!,".lazerlink-gsi-"+Guid.NewGuid().ToString("N")+".tmp");
   bool created=false;
   try {
    using(var stream=new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
-    created=true; var bytes=Utf8.GetBytes(content); stream.Write(bytes,0,bytes.Length);
+    created=true;stream.Write(content);stream.Flush(true);
    }
    File.Move(stage,path); created=false; // Never replace an existing file.
   } finally { if(created) try { File.Delete(stage); } catch { } }
  }
+ static (string key,bool fast) ReadConfig(string text) {
+  var match=CfgKey.Match(text);
+  if(match.Success){
+   var key=match.Groups[1].Value;
+   var normalized=Normalize(text);
+   if(normalized==Normalize(Template(key,false)))return (key,false);
+   if(normalized==Normalize(Template(key,true)))return (key,true);
+  }
+  throw new IOException("Существующий конфиг отличается от шаблона PulseDeck. Файлы не изменены.");
+ }
+ static (string cfg,string token) SafePaths(string root,string local) {
+  if(!GameRoot(root)||!Path.IsPathFullyQualified(local)||!LocalDrive(local))throw new IOException("Папка игры или профиль Windows не найдены.");
+  var cfg=Path.Combine(CfgDir(root),CfgName);var token=TokenPath(local);
+  if(!SafeAncestors(CfgDir(root)) || !SafeAncestors(Path.GetDirectoryName(token)!))
+   throw new IOException("Папка назначения является ссылкой. Ничего не изменено.");
+  return (cfg,token);
+ }
+ static string ReadKey(string token) {
+  var key=SmallText(token,256).Trim();
+  if(!Hex.IsMatch(key))throw new IOException("Существующий gsi.token повреждён. Настройка его не меняет.");
+  return key;
+ }
+ static void SameKey(string left,string right) {
+  if(!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(left),Encoding.ASCII.GetBytes(right)))
+   throw new IOException("Ключ в Steam и ключ PulseDeck различаются. Оба файла оставлены без изменений.");
+ }
  static bool Configure(string root,string local) {
-  if(!GameRoot(root))throw new IOException("Папка не похожа на установленную CS2.");
-  var cfg=Path.Combine(CfgDir(root),CfgName); var token=TokenPath(local); var tokenDir=Path.GetDirectoryName(token)!;
-  if(!SafeAncestors(CfgDir(root)) || !SafeAncestors(tokenDir))throw new IOException("Папка назначения является ссылкой. Ничего не изменено.");
-  var hadToken=File.Exists(token); var hadCfg=File.Exists(cfg);
-  string? key=null, cfgKey=null;
-  if(hadToken) {
-   key=SmallText(token,256).Trim();
-   if(!Hex.IsMatch(key))throw new IOException("Существующий gsi.token повреждён. Настройка его не меняет.");
+  var (cfg,token)=SafePaths(root,local);var tokenDir=Path.GetDirectoryName(token)!;
+  var hadToken=File.Exists(token);var hadCfg=File.Exists(cfg);
+  string? key=hadToken?ReadKey(token):null;
+  if(hadCfg){
+   string cfgKey=ReadConfig(SmallText(cfg,16384)).key;
+   if(key!=null){SameKey(key,cfgKey);return false;}
+   key=cfgKey;
   }
-  if(hadCfg) {
-   var text=SmallText(cfg,16384); var match=CfgKey.Match(text);
-   if(!match.Success || Normalize(text)!=Normalize(Template(match.Groups[1].Value)))
-    throw new IOException("Файл "+CfgName+" уже существует и не совпадает с шаблоном. Он не был изменён.");
-   cfgKey=match.Groups[1].Value;
-  }
-  if(hadToken && hadCfg) {
-   if(!String.Equals(key,cfgKey,StringComparison.Ordinal))
-    throw new IOException("Ключ в Steam и ключ LazerLink различаются. Оба файла оставлены без изменений.");
-   return false;
-  }
-  if(key==null)key=cfgKey??Key();
-  if(!hadToken) {
+  key??=Key();
+  if(!hadToken){
    Directory.CreateDirectory(tokenDir);
-   if(Reparse(tokenDir))throw new IOException("Папка LazerLink является ссылкой.");
+   if(!SafeAncestors(tokenDir))throw new IOException("Папка PulseDeck является ссылкой.");
    CreateNew(token,key);
   }
-  if(!hadCfg)CreateNew(cfg,Template(key));
+  if(!hadCfg)CreateNew(cfg,Template(key,true));
   return true;
  }
- static IEnumerable<string> Values(string text,string field) {
+
+ // Keep the backup under the same Windows account data as the GSI key, away from the Steam library.
+ static bool ChangeSpeed(string root,string local,bool restore) {
+  var (cfg,token)=SafePaths(root,local);
+  if(!File.Exists(cfg)||!File.Exists(token))throw new IOException("Сначала выполни обычную настройку GSI.");
+  var key=ReadKey(token);
+  var original=ReadBounded(cfg,16384);
+  var active=ReadConfig(Utf8.GetString(original).TrimStart('\uFEFF'));
+  SameKey(key,active.key);
+  if(active.fast==!restore)return false;
+  string backup=Path.Combine(Path.GetDirectoryName(token)!,CfgName+BackupSuffix);
+  if(!File.Exists(backup)){
+   if(restore)throw new IOException("Резервная копия отсутствует. Быстрый конфиг оставлен без изменений.");
+   // Save the exact bytes that passed validation, never a later re-read of the original.
+   CreateNew(backup,original);
+  }
+  var saved=ReadBounded(backup,16384);
+  var old=ReadConfig(Utf8.GetString(saved).TrimStart('\uFEFF'));
+  SameKey(key,old.key);
+  if(old.fast)throw new IOException("Резервная копия не содержит базовые параметры. Конфиг не изменён.");
+  var stage=Path.Combine(Path.GetDirectoryName(cfg)!,".pulsedeck-gsi-"+Guid.NewGuid().ToString("N")+".tmp");
+  bool created=false;
+  try {
+   var next=restore?saved:Utf8.GetBytes(Template(key,true));
+   using(var stream=new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+    created=true;stream.Write(next);stream.Flush(true);
+   }
+   if(!SafeAncestors(Path.GetDirectoryName(cfg)!) || Reparse(cfg)
+       || !original.AsSpan().SequenceEqual(ReadBounded(cfg,16384)))
+    throw new IOException("Файл GSI изменился параллельно. Настройка отменена.");
+   File.Replace(stage,cfg,null);created=false;
+  }finally{if(created)try{File.Delete(stage);}catch{}}
+  return true;
+ } static IEnumerable<string> Values(string text,string field) {
   var pattern="(?mi)^\\s*\""+Regex.Escape(field)+"\"\\s*\"((?:\\\\.|[^\"\\\\])*)\"";
   foreach(Match m in Regex.Matches(text,pattern))yield return m.Groups[1].Value.Replace(@"\\",@"\").Replace("\\\"","\"");
  }
@@ -134,7 +188,7 @@ internal static class GsiSetup {
   }
   return null;
  }
- public static (bool ready,bool manual,string message) ConfigureFromPane(string? path) {
+ public static (bool ready,bool manual,string message) ConfigureFromPane(string? path,Action action=Action.Configure) {
   try {
    path=path?.Trim().Trim('\"');
    if(!string.IsNullOrWhiteSpace(path) && !Path.IsPathFullyQualified(path))
@@ -147,10 +201,17 @@ internal static class GsiSetup {
    var local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
    if(string.IsNullOrEmpty(local)||!LocalDrive(local)||!Directory.Exists(local))
     return (false,true,"Не найдена папка локальных данных Windows.");
+      if(action!=Action.Configure){
+    bool restore=action==Action.Restore;
+    bool changedSpeed=ChangeSpeed(root,local,restore);
+    return (true,false,restore ?
+     (changedSpeed?"Базовый GSI восстановлен. Перезапусти CS2.":"Базовый GSI уже настроен.") :
+     (changedSpeed?"Быстрый GSI: 20/40 мс. Копия сохранена локально. Перезапусти CS2.":"Быстрый GSI уже настроен."));
+   }
    bool changed=Configure(root,local);
    return (true,false,changed ?
     "GSI настроен. Если CS2 уже открыта, перезапусти её один раз." :
-    "GSI уже настроен. Если ключ добавлен при запущенной CS2, перезапусти игру.");
+    "GSI уже настроен. Чтобы ускорить старую установку, нажми «Ускорить GSI».");
   } catch(UnauthorizedAccessException) { return (false,true,"Windows не разрешила запись в папку Steam или LazerLink."); }
     catch(IOException ex) { return (false,true,ex.Message); }
     catch { return (false,true,"Не удалось проверить путь или настроить GSI. Проверь папку игры."); }

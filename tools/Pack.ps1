@@ -83,6 +83,7 @@ $files = @(
     'app\OsuProfile\OsuPane.Ui.cs',
     'app\OsuProfile\OsuPane.xaml',
     'app\OsuProfile\OsuPane.xaml.cs',
+    'app\OsuProfile\OsuPolling.cs',
     'app\Session\LegacyGuard.cs',
     'app\Session\ProfileRegistry.cs',
     'app\Session\ProfileSessionHost.cs'

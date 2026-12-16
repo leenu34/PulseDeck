@@ -109,18 +109,20 @@ public partial class CsPane:UserControl {
         EnsureStopped();
     }
 
-    void ConfigureGsi(object sender,RoutedEventArgs e){
+    void ConfigureGsi(object sender,RoutedEventArgs e)=>BeginSetup(GsiSetup.Action.Configure);
+    void AccelerateGsi(object sender,RoutedEventArgs e)=>BeginSetup(GsiSetup.Action.Accelerate);
+    void RestoreGsiSpeed(object sender,RoutedEventArgs e)=>BeginSetup(GsiSetup.Action.Restore);
+    void BeginSetup(GsiSetup.Action action){
         if(selfCheck || !activated || closing || running || stopping || scanning || setupBusy)return;
-        setupTask=ConfigureGsiCore();
+        setupTask=ConfigureGsiCore(action);
     }
-
-    async Task ConfigureGsiCore(){
+    async Task ConfigureGsiCore(GsiSetup.Action action){
         setupBusy=true; SetupPath.IsEnabled=false; LockControls();
         SetupState.Text="Проверяю установку CS2…";
         // Capture user input only after an explicit click; setup never opens another process or window.
-        string? path=SetupPath.Visibility==Visibility.Visible?SetupPath.Text.Trim():null;
+        string? path=SetupPath.Text.Trim();
         try{
-            var output=await Task.Run(()=>GsiSetup.ConfigureFromPane(path));
+            var output=await Task.Run(()=>GsiSetup.ConfigureFromPane(path,action));
             if(closing)return;
             SetupPath.Visibility=output.manual?Visibility.Visible:Visibility.Collapsed;
             SetupState.Text=output.message;
@@ -152,23 +154,77 @@ public partial class CsPane:UserControl {
         return true;
     }
 
+    // Keep ordered snapshots: collapsing to the latest could hide a death/round transition.
+    // Bound the inbox and fail closed on overload rather than playing a delayed burst.
+    readonly record struct PendingFrame(JsonObject Frame,long Generation,long Received,bool Focused);
+    const int InboxLimit=24, InboxSlice=6;
+    const DispatcherPriority TelemetryPriority=DispatcherPriority.Input;
+    readonly object inboxLock=new();
+    readonly Queue<PendingFrame> inbox=new();
+    long? inboxOverflow;
+    bool inboxPosted;
+    internal int ingressLagMs { get; private set; }
+
     void Receive(JsonObject frame){
-        long generation=Interlocked.Read(ref epoch);
-        long received=Environment.TickCount64;
-        bool focused=CsForeground();
-        _=Dispatcher.InvokeAsync(()=>{
-            if(closing || gsi==null || generation!=epoch)return;
-            try{
-                // Never replay an old burst after a blocked UI, stop, re-arm or focus loss.
-                if(Environment.TickCount64-received>250){
-                    ResetTracking("Задержка GSI");return;
+        long received=Environment.TickCount64,generation=Interlocked.Read(ref epoch);
+        Enqueue(new(frame,generation,received,CsForeground()));
+    }
+
+    internal void ReceiveSampleForCheck(JsonObject frame,bool focused,long? received=null){
+        if(!selfCheck)throw new InvalidOperationException();
+        Enqueue(new(frame,Interlocked.Read(ref epoch),received??Environment.TickCount64,focused));
+    }
+
+    void Enqueue(PendingFrame sample){
+        if(Dispatcher.HasShutdownStarted)return;
+        lock(inboxLock){
+            if(inboxOverflow==null){
+                if(inbox.Count==InboxLimit){inbox.Clear(); inboxOverflow=sample.Generation;}
+                else inbox.Enqueue(sample);
+            }
+            if(inboxPosted)return;
+            inboxPosted=true;
+        }
+        PostInbox();
+    }
+
+    void PostInbox()=>_ = Dispatcher.InvokeAsync(DrainInbox,TelemetryPriority);
+
+    void DrainInbox(){
+        try{
+            for(int i=0;i<InboxSlice;i++){
+                PendingFrame sample=default;
+                long? overflow;
+                lock(inboxLock){
+                    overflow=inboxOverflow;
+                    if(overflow!=null){inboxOverflow=null;inbox.Clear();}
+                    else if(!inbox.TryDequeue(out sample))break;
                 }
-                var utc=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                if(frame["provider"]?["timestamp"] is not JsonValue ts || !ts.TryGetValue<long>(out var t)
-                    || t<utc-3 || t>utc+3){SourceLost("Устаревшие данные CS2","потеряны свежие данные CS2");return;}
-                UpdateGame(frame,focused && CsForeground(),received);
-            }catch{ResetTracking("Ошибка данных GSI");}
-        },DispatcherPriority.Background);
+                if(closing || (!selfCheck && gsi==null))continue;
+                if(overflow!=null){
+                    if(overflow==epoch)SourceLost("Перегрузка GSI","очередь данных CS2 переполнена");
+                    continue;
+                }
+                if(sample.Generation!=epoch)continue;
+                try{
+                    int lag=(int)Math.Clamp(Environment.TickCount64-sample.Received,0,int.MaxValue);
+                    ingressLagMs=lag;
+                    if(lag>250){SourceLost("Задержка GSI","данные CS2 поступили слишком поздно");continue;}
+                    var utc=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    var frame=sample.Frame;
+                    if(frame["provider"]?["timestamp"] is not JsonValue ts || !ts.TryGetValue<long>(out var t)
+                        || t<utc-3 || t>utc+3){SourceLost("Устаревшие данные CS2","потеряны свежие данные CS2");continue;}
+                    UpdateGame(frame,sample.Focused && (selfCheck || CsForeground()),sample.Received);
+                }catch{SourceLost("Ошибка данных GSI","некорректные данные CS2");}
+            }
+        }finally{
+            bool again;
+            lock(inboxLock){
+                again=inbox.Count!=0 || inboxOverflow!=null;
+                if(!again)inboxPosted=false;
+            }
+            if(again)PostInbox();
+        }
     }
     void Labels(){
         PowerLabel.Text=$"{Power.Value:0} %";TimeLabel.Text=$"{Duration.Value:0} мс";
@@ -176,7 +232,7 @@ public partial class CsPane:UserControl {
     }
     void LockControls(){
         bool idle=!closing&&!running&&!scanning&&!stopping&&!setupBusy;
-        SetupGsi.IsEnabled=idle&&!selfCheck&&activated;
+        SetupGsi.IsEnabled=SpeedGsi.IsEnabled=RestoreGsi.IsEnabled=idle&&!selfCheck&&activated;
         StartBtn.IsEnabled=idle&&!outputUnconfirmed&&!disconnectFailed&&(selfCheck || gsi!=null)&&(Good.IsChecked==true || Bad.IsChecked==true);
         StopBtn.IsEnabled=running;
         Dry.IsEnabled=Bad.IsEnabled=Good.IsEnabled=idle;
@@ -382,9 +438,9 @@ public partial class CsPane:UserControl {
             int ms=steps[i];
             if(death){
                 if(i>0){
-                    // Game frames are dispatched at Background. Process an already queued
+                    // Game frames are dispatched at Input. Process an already queued
                     // round/reset before continuing the rhythm from a timer continuation.
-                    try{await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.Background,token);}
+                    try{await Dispatcher.InvokeAsync(()=>{},TelemetryPriority,token);}
                     catch(OperationCanceledException){halt="остановлено";break;}
                 }
                 if(!CanContinueRhythm(command,generation,token)){
@@ -482,7 +538,7 @@ public partial class CsPane:UserControl {
             lastFrame=null;gsiDetail="GSI: нет данных более 3 с";
             SourceLost("Нет данных CS2","нет свежих данных CS2");
         }else{
-            gsiDetail=$"GSI: 127.0.0.1:37942 · {age} мс назад";
+            gsiDetail=$"GSI: 127.0.0.1:37942 · {age} мс назад · обработка после входа {ingressLagMs} мс";
             if(!foreground)FocusLost();
         }
     }

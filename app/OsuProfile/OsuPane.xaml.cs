@@ -33,6 +33,8 @@ public partial class OsuPane:UserControl {
     readonly bool preview;
     bool testing, activated, available, retiredUnverified, outputUnconfirmed;
     long nextLegacyCheck, armEpoch, activeOsuFrame, tosuHeartbeat;
+    long telemetryReceipt;
+    double? latestReadMs, latestPairMs, latestDispatchMs, latestAckMs, latestCycleMs;
     bool activePlaySeen;
     readonly DispatcherTimer focusWatch = new(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(100)};
     readonly CancellationTokenSource life = new();
@@ -136,7 +138,11 @@ public partial class OsuPane:UserControl {
 
     async Task Poll(CancellationToken token){
         try{
+            long previousStart=0;
             while(!token.IsCancellationRequested){
+                long started=Stopwatch.GetTimestamp();
+                if(previousStart!=0)latestCycleMs=Stopwatch.GetElapsedTime(previousStart,started).TotalMilliseconds;
+                previousStart=started;
                 if(owner==null || owner.HasExited){
                     available=false;
                     ResetTracking();
@@ -153,27 +159,43 @@ public partial class OsuPane:UserControl {
                         Note.Text="Остановлено: открыт отдельный LazerLink.";
                     }
                 }
-                JsonNode? j=null;
-                int? scStatus=null;
-                try{
-                    j=JsonNode.Parse(await http.GetStringAsync("http://127.0.0.1:24050/json/v2",token));
-                    if((string?)j?["client"]=="lazer")tosuHeartbeat=Environment.TickCount64;
-                    int ruleset=j is JsonObject sample?OsuJudgements.ReadMode(sample["play"]):-1;
-                    if((selected!=null || OsuJudgements.DiagnosticMode(ruleset)) &&
-                        (int?)j?["state"]?["number"]==2 &&
-                        (bool?)j?["game"]?["focused"]==true && ForegroundOsu()){
-                        // The v2 payload has no replay flag. SC status 8 is Watching, 2 is Playing.
-                        var sc=JsonNode.Parse(await http.GetStringAsync("http://127.0.0.1:24050/json/sc",token));
-                        scStatus=(int?)sc?["status"];
-                    }
-                }catch(Exception ex) when(ex is HttpRequestException or OperationCanceledException
-                    or System.Text.Json.JsonException or InvalidOperationException or FormatException){}
+                long cycleEpoch=armEpoch;
+                bool focused=ForegroundOsu();
+                bool active=running&&focused;
+                var sample=await OsuPolling.ReadAsync(http,selected!=null,focused,active,token);
                 if(closing||token.IsCancellationRequested)return;
-                try{UpdateGame(j,scStatus);}catch{
-                    Status.Text="Ошибка данных tosu";ResetTracking();
-                    if(running)outputReason=Status.Text;
+                if(cycleEpoch==armEpoch){
+                    latestReadMs=sample.ReadMs>0?sample.ReadMs:null;
+                    latestPairMs=sample.PairMs>0?sample.PairMs:null;
+                    try{
+                        var j=sample.Frame as JsonObject;
+                        bool ready=(string?)j?["client"]=="lazer";
+                        bool playing=ready&&(int?)j?["state"]?["number"]==2;
+                        // Reject a response carried across a busy dispatcher, not only a slow server.
+                        bool expired=sample.Receipt>0&&!OsuPolling.IsFresh(sample.Receipt);
+                        if(ready&&!expired&&(!playing||selected==null||sample.Pair==OsuPair.Confirmed))
+                            tosuHeartbeat=Environment.TickCount64;
+                        telemetryReceipt=!expired&&sample.Pair==OsuPair.Confirmed?sample.Receipt:0;
+                        if(playing&&(expired||sample.Pair==OsuPair.Transition)){
+                            ObserveRuleset(true,OsuJudgements.ReadMode(j?["play"]));
+                            ResetTracking();
+                            Status.Text="Ожидаю согласованные данные tosu";
+                            if(running)outputReason="Несовпавшие кадры не повторяются";
+                        }else{
+                            // No status 2 is passed through for a mismatched account, replay or missing evidence.
+                            int? proof=sample.Pair==OsuPair.Confirmed?2:
+                                sample.Pair==OsuPair.Rejected && sample.ScStatus==8?8:null;
+                            UpdateGame(j,proof);
+                        }
+                    }catch{
+                        Status.Text="Ошибка данных tosu";ResetTracking();
+                        if(running)outputReason=Status.Text;
+                    }
                 }
-                await Task.Delay(85,token);
+                // One request cycle at a time; don't queue or retry a missed frame.
+                int wait=OsuPolling.DelayAfter(Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    active,sample.Unavailable);
+                await Task.Delay(wait,token);
             }
         }catch(OperationCanceledException) when(token.IsCancellationRequested){}
     }
@@ -354,6 +376,7 @@ public partial class OsuPane:UserControl {
         send=null;selected=null;activeDevice=null;motorMode=-1;displayedMode=-1;
         activePlaySeen=false;activeOsuFrame=0;tosuHeartbeat=0;
         long generation=++armEpoch;
+        telemetryReceipt=0;latestDispatchMs=latestAckMs=null;
         if(Dry.IsChecked!=true){
             if(preview||retiredUnverified||outputUnconfirmed||LegacyConflict()){
                 Note.Text="Закрой старый профиль LazerLink перед подключением.";return;
@@ -367,14 +390,19 @@ public partial class OsuPane:UserControl {
                 if(!ReferenceEquals(c,client)||!ReferenceEquals(d,activeDevice)||!ConnectedToSelection()
                     ||(x>0&&(!running||closing||stopping||wasPaused||Dry.IsChecked==true||
                         generation!=armEpoch||!activePlaySeen||!OsuJudgements.SupportsMotor(motorMode)||
-                        Environment.TickCount64-activeOsuFrame>=650||
+                        Environment.TickCount64-activeOsuFrame>=650||!OsuPolling.IsFresh(telemetryReceipt)||
                         LegacyConflict()||!ForegroundOsu())))
                     throw new IOException("Сеанс устройства завершён.");
                 if(!double.IsFinite(x)||x<0)throw new IOException("Некорректная сила вибрации.");
                 x=Math.Min(x,0.50); // Non-bypassable physical send boundary, independent of slider/settings.
                 // Each command has its own deadline. Never pass the cancelled pulse token to zero.
                 using var deadline=new CancellationTokenSource(CommandTimeout);
-                try{await d.RunOutputAsync(DeviceOutput.Vibrate.Percent(x),deadline.Token);}
+                long commandStart=Stopwatch.GetTimestamp();
+                if(x>0)latestDispatchMs=Stopwatch.GetElapsedTime(telemetryReceipt,commandStart).TotalMilliseconds;
+                try{
+                    await d.RunOutputAsync(DeviceOutput.Vibrate.Percent(x),deadline.Token);
+                    if(x>0)latestAckMs=Stopwatch.GetElapsedTime(commandStart).TotalMilliseconds;
+                }
                 catch when(x==0 && ReferenceEquals(c,client) && ReferenceEquals(d,activeDevice) && ConnectedToSelection()){
                     using var emergency=new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
                     await d.StopAsync(emergency.Token);
@@ -626,8 +654,30 @@ public partial class OsuPane:UserControl {
         outputReason="Отправляю импульс";
         pulse=Pulse(send,cancel!.Token);
     }
+    static void CheckPollingPolicy(){
+        var v=JsonNode.Parse("""{"client":"lazer","state":{"number":2},"profile":{"name":"tester"},"play":{"playerName":"tester","mode":{"number":3},"combo":{"current":18},"score":631234},"beatmap":{"id":12,"checksum":"test-map","time":{"live":4567}}}""")!;
+        var sc=JsonNode.Parse("""{"rawStatus":2,"status":2,"username":"tester","banchoUsername":"tester","mode":3,"time":4.567,"md5":"test-map","mapid":12,"score":631234,"combo":18}""")!;
+        if(OsuPolling.Pair(v,sc)!=OsuPair.Confirmed)throw new Exception("Own pair failed.");
+        sc["combo"]=19;
+        if(OsuPolling.Pair(v,sc)!=OsuPair.Transition)throw new Exception("Mismatched combo accepted.");
+        sc["combo"]=18;sc["time"]=4.568;
+        if(OsuPolling.Pair(v,sc)!=OsuPair.Transition)throw new Exception("Mismatched time accepted.");
+        sc["time"]=4.567;sc["mapid"]=13;
+        if(OsuPolling.Pair(v,sc)!=OsuPair.Transition)throw new Exception("Mismatched map accepted.");
+        sc["mapid"]=12;sc["status"]=8;
+        if(OsuPolling.Pair(v,sc)!=OsuPair.Rejected)throw new Exception("Replay pair accepted.");
+        sc["status"]=2;sc["username"]="observer";
+        if(OsuPolling.Pair(v,sc)!=OsuPair.Rejected || OsuPolling.Pair(v,null)!=OsuPair.Rejected)
+            throw new Exception("Observer or absent evidence accepted.");
+        if(OsuPolling.DelayAfter(10,true,false)!=22 || OsuPolling.DelayAfter(75,true,false)!=8 ||
+            OsuPolling.DelayAfter(2,false,false)!=208 || OsuPolling.DelayAfter(90,true,true)!=85 ||
+            OsuPolling.IsFresh(Stopwatch.GetTimestamp()-Stopwatch.Frequency))
+            throw new Exception("Unexpected polling schedule or age limit.");
+    }
+
     public async Task CheckAsync(){
         if(!preview||closing||testing)throw new InvalidOperationException("Only one synthetic check is permitted.");
+        CheckPollingPolicy();
         testing=true;
         var own=JsonNode.Parse("""{"profile":{"name":"tester"},"play":{"playerName":"tester","mods":{"array":[]}}}""")!;
         if(!IsOwnPlay(own,2)||IsOwnPlay(own,8)||IsOwnPlay(own,null)||Power.Maximum!=50||Power.Value>20)
@@ -768,5 +818,6 @@ public partial class OsuPane:UserControl {
         ObserveRuleset(false,-1);
     }
 }
+
 
 

@@ -6,6 +6,7 @@ param(
  [Parameter(Mandatory)][string]$ExtractedRoot,
  [switch]$Integrated,
  [switch]$VerifyNewRulesets,
+ [switch]$VerifyLatency,
  [switch]$Smoke
 )
 Set-StrictMode -Version Latest
@@ -59,7 +60,8 @@ if($Integrated){
    'CsProfile/CsGsi.cs','CsProfile/CsPane.Ui.cs','CsProfile/CsPane.xaml','CsProfile/CsPane.xaml.cs','CsProfile/CsSetup.cs',
    'OsuProfile/OsuPane.Ui.cs','OsuProfile/OsuPane.xaml','OsuProfile/OsuPane.xaml.cs',
    'Session/LegacyGuard.cs','Session/ProfileRegistry.cs','Session/ProfileSessionHost.cs')
- if($VerifyNewRulesets){$source+='OsuProfile/OsuJudgements.cs'}
+ if($VerifyNewRulesets -or $VerifyLatency){$source+='OsuProfile/OsuJudgements.cs'}
+ if($VerifyLatency){$source+='OsuProfile/OsuPolling.cs'}
  foreach($item in $source){$wanted+="Info/src/app/$item"}
 }
 $seen=@{}

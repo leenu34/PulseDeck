@@ -162,7 +162,11 @@ public partial class OsuPane
             ClockDetail.Text = clock is double ms ? $"Время карты: {ms:0} мс" : "Время карты: нет данных";
             OutputDiagnostics.Text = $"Команд подтверждено Intiface: {acceptedPulses}\n" +
                 $"Кадров с промахом: канал занят — {busyMissSamples}, время карты не шло — {stationaryMissSamples}";
-            OutputDecision.Text = $"Последнее решение: {outputReason}";
+            static string Ms(double? value) => value.HasValue ? $"{value.Value:0.#} мс" : "—";
+            OutputDecision.Text = $"Последнее решение: {outputReason}\n" +
+                $"Между опросами: {Ms(latestCycleMs)} · чтение: {Ms(latestReadMs)} · сверка: {Ms(latestPairMs)}\n" +
+                $"От кадра до команды: {Ms(latestDispatchMs)} · ответ Intiface: {Ms(latestAckMs)}";
+            OutputDecision.ToolTip = "Локальные измерения. Не учитывают ожидание события внутри игры, Bluetooth и мотор.";
         }
         var game = Status.Text + "  ·  " + Mode.Text;
         var link = scanning ? "Поиск устройств…" : connected ? "Intiface подключён" : "Intiface не подключён";
@@ -202,4 +206,5 @@ public partial class OsuPane
         Footer.Foreground = UiFault(Footer.Text) ? uiError : uiMuted;
     }
 }
+
 
