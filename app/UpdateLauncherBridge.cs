@@ -51,7 +51,8 @@ internal static class UpdateLauncherBridge
             RestartAfterExitAdapter? hosted=null;
             try
             {
-                hosted=RestartAfterExitAdapter.ForHostedSmoke(proof,coordinator,NoOpenLegacyOrGame);
+                hosted=RestartAfterExitAdapter.ForHostedSmoke(proof,coordinator,NoOpenLegacyOrGame,
+                    ()=>fixture.WriteSignal("floor-attempt","Accepting"));
                 if(hosted==null)return RestartOutcome.NotConfigured;
                 return await new UpdateRestart(Path.GetDirectoryName(proof.OriginalImage)!)
                     .StartOnlyAfterExitAsync(hosted.Grant,hosted,token).ConfigureAwait(false);
@@ -139,7 +140,7 @@ internal sealed class PortableRestartTransport(PortableUpdateCoordinator updater
         if(!ProductionReady)return null;
         var offer=await updater.CheckAsync(token).ConfigureAwait(false);
         if(offer==null)return null;
-        var candidate=await updater.StageAsync(offer,true,token).ConfigureAwait(false);
+        var candidate=await updater.StageOrReuseExactAsync(offer,true,token).ConfigureAwait(false);
         return new ApprovedUpdate(candidate.Version,candidate.ArchiveSha256);
     }
 

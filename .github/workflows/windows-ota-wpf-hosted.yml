@@ -26,3 +26,7 @@ jobs:
       - name: Check signed upgrade and failure recovery without touching the live feed
         shell: pwsh
         run: ./qa/OtaWpfHosted/Run-Hosted.ps1
+      - name: Check accepted version ledger and exact retry
+        if: "always() && !cancelled()"
+        shell: pwsh
+        run: dotnet run --project qa/OtaFloorChecks/OtaFloorChecks.csproj -c Release -p:PulseDeckOtaWpfFixture=true

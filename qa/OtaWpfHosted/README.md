@@ -30,8 +30,10 @@ to finish these tests. The production path has no test flags or markers.
 | bad-signature | Normal preparation rejects a changed signature before placing any candidate or starting its waiter. |
 | bad-archive | Correctly signed metadata with a same-size, changed ZIP is rejected; no candidate or waiter starts. |
 | no-ready | Actual alpha.10 renders but deliberately withholds readiness; the real waiter refuses completion with no automatic fallback. |
+| blocked-floor | Actual alpha.10 renders, but a held private receipt commit lock prevents the waiter from acknowledging acceptance. |
 
-Each failure verifies the old installed fixture bytes are unchanged and then explicitly
+Only valid handoff may create the exact publisher-signed acceptance receipt. Every
+failure must leave it absent. Each failure also verifies the old installed fixture bytes are unchanged and then explicitly
 launches the retained alpha.9 in a second real WPF render test. That recovery launch is a
 tester action, not an automatic binary rollback. The fixture uses a fresh runner-only root
 and leaves cleanup to the hosted VM. These tests are evidence for the restart chain only;

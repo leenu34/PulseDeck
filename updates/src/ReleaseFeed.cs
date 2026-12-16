@@ -84,9 +84,14 @@ public sealed class ReleaseFeed : IDisposable
     }
 
     /// <summary>Call only on explicit Check. floor is max(installed version, last accepted version).</summary>
-    public async Task<Offer?> CheckAsync(string floor, CancellationToken cancellation = default)
+    public Task<Offer?> CheckAsync(string floor, CancellationToken cancellation = default)
+        => CheckAsync(Parse(floor), null, cancellation);
+
+    // A verified, previously accepted version may be recovered on an older
+    // running build only if the new response is fresh and archive identity is exact.
+    internal async Task<Offer?> CheckAsync(UpdateVersion current, Manifest? acceptedRecovery,
+        CancellationToken cancellation)
     {
-        var current = Parse(floor);
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timer.CancelAfter(TimeSpan.FromSeconds(25));
         var json = await Metadata(Name, ManifestLimit, current.IsAlpha, timer.Token).ConfigureAwait(false);
@@ -94,7 +99,12 @@ public sealed class ReleaseFeed : IDisposable
         var m = Authenticate(json, sig, current);
         var newer = Parse(m.Version).CompareWithin(current);
         Require(newer >= 0, "Refusing downgrade");
-        return newer == 0 ? null : new Offer(m, json, sig);
+        if (newer == 0)
+        {
+            if (acceptedRecovery == null) return null;
+            Require(SameArchive(m, acceptedRecovery), "Accepted release identity changed");
+        }
+        return new Offer(m, json, sig);
     }
 
     internal Manifest Authenticate(byte[] json, byte[] signature, UpdateVersion floor)
@@ -103,6 +113,16 @@ public sealed class ReleaseFeed : IDisposable
         Require(Parse(m.Version).IsAlpha == floor.IsAlpha, "Release channel mismatch");
         return m;
     }
+
+    internal Manifest AuthenticateHistoricalFloor(byte[] document, byte[] signature, UpdateVersion channel)
+    {
+        var m = ReadSigned(document, signature, repo, key);
+        Require(Parse(m.Version).IsAlpha == channel.IsAlpha, "Receipt release channel mismatch");
+        return m;
+    }
+
+    internal static bool SameArchive(Manifest left, Manifest right) =>
+        left.Version == right.Version && left.Bytes == right.Bytes && left.Sha256 == right.Sha256;
 
     /// <summary>Download a verified ZIP into an existing user-private folder. Never install, run, elevate or overwrite.</summary>
     public async Task<string> StageAfterApprovalAsync(Offer offer, string floor, string trustedDirectory,

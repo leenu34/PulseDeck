@@ -67,6 +67,7 @@ public static class PortableArchive
         "Info/src/updates/waiter/WaiterHost.cs",
         "Info/src/updates/waiter/SignedCandidateBoundary.cs",
         "Info/src/updates/waiter/RestartAfterExitAdapter.cs",
+        "Info/src/updates/src/AcceptedUpdateFloor.cs",
         "Info/src/updates/src/Manifest.cs",
         "Info/src/updates/src/PortableArchive.cs",
         "Info/src/updates/src/PortablePaths.cs",

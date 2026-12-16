@@ -14,6 +14,9 @@ internal sealed class RestartAfterExitAdapter : IRestartAfterExit, IDisposable
     readonly Func<ProcessStartInfo, Process?> start;
     readonly Action<Process>? fixtureBeforeReady;
     readonly TimeSpan readyLimit;
+#if PULSEDECK_OTA_WPF_FIXTURE
+    Action? observeHostedAcceptance;
+#endif
     PortableUpdateCandidate? candidate;
     CheckedSibling? checkedFile;
     int phase; // 0 fresh, 1 grant consumed, 2 original proof bound, 3 candidate verified, 4 final attempt made
@@ -61,7 +64,7 @@ internal sealed class RestartAfterExitAdapter : IRestartAfterExit, IDisposable
     // checks and timeout as production. Only the coordinator's test key/feed differ.
     // Caller retains the coordinator if this rejects the authenticated proof.
     internal static RestartAfterExitAdapter? ForHostedSmoke(OwnerExit proof,
-        PortableUpdateCoordinator coordinator, Func<bool> appSafetyGate)
+        PortableUpdateCoordinator coordinator, Func<bool> appSafetyGate, Action? onAuthenticatedReady = null)
     {
         if (!OperatingSystem.IsWindows() ||
             Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
@@ -75,7 +78,7 @@ internal sealed class RestartAfterExitAdapter : IRestartAfterExit, IDisposable
                 !OriginalHandle.SamePath(Environment.ProcessPath!, proof.OriginalImage))
                 return null;
             return new RestartAfterExitAdapter(proof, coordinator, appSafetyGate,
-                true, Process.Start, TimeSpan.FromSeconds(15));
+                true, Process.Start, TimeSpan.FromSeconds(15)) { observeHostedAcceptance = onAuthenticatedReady };
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or
                                       NotSupportedException or InvalidOperationException) { return null; }
@@ -138,13 +141,14 @@ internal sealed class RestartAfterExitAdapter : IRestartAfterExit, IDisposable
     public async Task<bool> LaunchVerifiedAndAwaitReadyAsync(CheckedSibling verified, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!Idle() || checkedFile is null || candidate is null || verified != checkedFile ||
+        var verifiedCandidate = candidate;
+        if (!Idle() || checkedFile is null || verifiedCandidate is null || verified != checkedFile ||
             Interlocked.CompareExchange(ref phase, 4, 3) != 3)
             return false;
         // Final token + no game/profile/mutex check happen AFTER expensive hashing and
         // private startup staging. The released guard is one attempt, even on failure.
         using CandidateLaunchLease lease = await SignedCandidateBoundary.OpenForLaunchAsync(proof, coordinator,
-            candidate, token).ConfigureAwait(false);
+            verifiedCandidate, token).ConfigureAwait(false);
         if (!OriginalHandle.SamePath(verified.FullPath, lease.FullPath) || verified.Bytes != lease.Bytes ||
             !SignedCandidateBoundary.SameDigest(verified.ExecutableSha256, lease.ExecutableSha256) || !Idle())
             return false;
@@ -169,7 +173,23 @@ internal sealed class RestartAfterExitAdapter : IRestartAfterExit, IDisposable
             // through the validated private readiness acknowledgment.
             using var image = OriginalHandle.FromPid(child.Id, child.StartTime.ToUniversalTime().Ticks, lease.FullPath);
             fixtureBeforeReady?.Invoke(child); // Test observer; cannot replace actual readiness.
-            var outcome = await ready.WaitForReadyAsync(child, readyLimit, token).ConfigureAwait(false);
+            // The product and genuine hosted WPF paths bind acceptance to this exact verified
+            // candidate while its executable/directory leases and OS process identity stay held.
+            // At READY the candidate already holds the UI mutex; recheck games, not mutex-idle.
+            Func<CancellationToken, Task<bool>>? persistAcceptance = ct =>
+            {
+                if (disposed || !appSafetyGate() || !SignedCandidateBoundary.GamesAndLegacyClosed())
+                    return Task.FromResult(false);
+#if PULSEDECK_OTA_WPF_FIXTURE
+                observeHostedAcceptance?.Invoke();
+#endif
+                return coordinator.RecordAcceptedBeforeAckAsync(verifiedCandidate, ct);
+            };
+#if PULSEDECK_WAITER_FIXTURE
+            if (!useProductIdle) persistAcceptance = null; // Only the old synthetic isolated adapter omits durable storage.
+#endif
+            var outcome = await ready.WaitForReadyAsync(child, readyLimit, token,
+                beforeAcknowledgement: persistAcceptance).ConfigureAwait(false);
 #if PULSEDECK_WAITER_FIXTURE
             FixtureReadiness = (outcome, child.HasExited ? child.ExitCode : null);
 #endif

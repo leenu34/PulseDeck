@@ -12,7 +12,7 @@ public static class PortableUpdateTrust
     {
         if (!ProductionConfigured) return null;
         var feed = new ReleaseFeed(Repository, PublicSpkiBase64);
-        try { return new(feed, installedVersion, executableDirectory, lastAcceptedVersion); }
+        try { return new(feed, installedVersion, executableDirectory, lastAcceptedVersion, AcceptedUpdateFloor.ForProduction()); }
         catch { feed.Dispose(); throw; }
     }
 
@@ -43,7 +43,11 @@ public static class PortableUpdateTrust
             throw new InvalidOperationException("Fixture paths and key must be isolated from production.");
 
         var feed = new ReleaseFeed(Repository, ephemeralSpki, TimeProvider.System, isolatedHandler);
-        try { return new(feed, installedVersion, installed, lastAcceptedVersion); }
+        try
+        {
+            var isolatedFloor = AcceptedUpdateFloor.ForHostedFixture(Path.GetDirectoryName(installed)!);
+            return new(feed, installedVersion, installed, lastAcceptedVersion, isolatedFloor);
+        }
         catch { feed.Dispose(); throw; }
     }
 #endif

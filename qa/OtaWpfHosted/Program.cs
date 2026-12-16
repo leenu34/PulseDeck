@@ -1,7 +1,10 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -72,7 +75,7 @@ internal static class Program
             _ = Manifest.Read(manifest, signature, Repository, signer.ExportSubjectPublicKeyInfo(),
                 DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
-            foreach (var name in new[] { "valid", "bad-signature", "bad-archive", "no-ready" })
+            foreach (var name in new[] { "valid", "bad-signature", "bad-archive", "no-ready", "blocked-floor" })
             {
                 phase = name;
                 string test = Directory.CreateDirectory(Path.Combine(cases, name)).FullName;
@@ -93,6 +96,11 @@ internal static class Program
                 File.WriteAllBytes(Path.Combine(feed, Manifest.Name + ".sig"), caseSignature);
                 if (name == "bad-archive") CorruptOneByte(feedZip);
                 Need(!Directory.Exists(newFolder), "Candidate must be initially absent.");
+                string floorDirectory = Path.Combine(test, ".pulsedeck-fixture-ota-trust");
+                string floorReceipt = Path.Combine(floorDirectory, "alpha.accepted");
+                // Holding the exact production-style lock denies a durable commit only.
+                // Reading an absent receipt, download, signed staging and READY can all proceed.
+                using var blockedCommit = name == "blocked-floor" ? BlockFloorCommit(floorDirectory) : null;
 
                 using var caseLimit = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
                 caseLimit.CancelAfter(TimeSpan.FromSeconds(110));
@@ -106,7 +114,7 @@ internal static class Program
                     "Old-side click signal not from the exact process/version.");
                 LogObserved(name, "old outcome", oldResult.Outcome);
 
-                bool shouldStage = name is "valid" or "no-ready";
+                bool shouldStage = name is "valid" or "no-ready" or "blocked-floor";
                 if (shouldStage)
                 {
                     Need(old.ExitCode == 0 && oldResult.Outcome == "WaitingForOriginal",
@@ -117,6 +125,13 @@ internal static class Program
                     Need(waiter.Version == OldVersion && waiter.Pid != oldPid &&
                         render.Version == NewVersion && render.Pid != oldPid && render.Pid != waiter.Pid &&
                         render.Outcome == "Rendered", "Unexpected real waiter/candidate identity or render state.");
+                    if (name is "valid" or "blocked-floor")
+                    {
+                        Signal attempt = await ReadSignal(signals, "floor-attempt", token);
+                        Need(attempt.Pid == waiter.Pid && attempt.Version == OldVersion && attempt.Outcome == "Accepting",
+                            "Durable acceptance was not attempted after real authenticated READY.");
+                    }
+                    else Need(!HasSignal(signals, "floor-attempt"), "Commit called before authentic READY.");
                     await WaitGone(waiter.Pid, oldExe, token);
                     string candidateExe = Path.Combine(newFolder, PortableArchive.Exe);
                     await WaitGone(render.Pid, candidateExe, token);
@@ -144,9 +159,13 @@ internal static class Program
                     Need(old.ExitCode != 0 && oldResult.Outcome == "PreparationFailed",
                         "Archive/signature error caused a handoff or was not rejected by the normal preparation.");
                     Need(!Directory.Exists(newFolder) && !HasSignal(signals, "waiter") &&
-                        !HasSignal(signals, "candidate") && !HasSignal(signals, "candidate-attempt"),
+                        !HasSignal(signals, "candidate") && !HasSignal(signals, "candidate-attempt") &&
+                        !HasSignal(signals, "floor-attempt"),
                         "Rejected fixture unexpectedly staged or started a candidate.");
                 }
+
+                if (name == "valid") VerifyAcceptedFloor(floorReceipt, manifest, signature);
+                else Need(!File.Exists(floorReceipt), "Rejected handoff persisted an accepted version.");
 
                 Need(Hash(oldExe) == oldHash && Hash(Path.Combine(oldFolder, PortableArchive.Osu)) == oldTosuHash &&
                     Hash(Path.Combine(oldFolder, PortableArchive.OsuEnv)) == oldEnvHash,
@@ -164,8 +183,8 @@ internal static class Program
                 Console.WriteLine("PASS " + name);
             }
 
-            Console.WriteLine("PASS: real alpha.9→alpha.10 WPF handoff, two invalid package denials, " +
-                "no-ready rejection, retained bytes and three explicit old-version launches. " +
+            Console.WriteLine("PASS: real alpha.9 to alpha.10 WPF handoff, two invalid package denials, " +
+                "no-ready and blocked-floor rejection, durable accepted receipt, retained bytes and four old-version launches. " +
                 "Hosted test trust only; no public feed/release/device.");
             return 0;
         }
@@ -190,7 +209,6 @@ internal static class Program
             "--self-contained", "true", "--disable-build-servers", "--artifacts-path",
             Path.Combine(root, "art-" + lane), "-o", output, "-v", "minimal",
             "-p:ContinuousIntegrationBuild=true", "-p:PublishSingleFile=true", "-p:IncludeNativeLibrariesForSelfExtract=true",
-            "-p:RestoreSources=https://api.nuget.org/v3/index.json", "-p:RuntimeFrameworkVersion=10.0.7",
             "-p:DebugType=none", "-p:DebugSymbols=false", "-p:Version=" + version, "-p:PulseDeckOtaWpfFixture=true",
             "-p:PulseDeckOtaFixtureSpki=" + spki
         }) psi.ArgumentList.Add(arg);
@@ -246,6 +264,39 @@ internal static class Program
         Directory.CreateDirectory(Path.GetDirectoryName(tosu)!);
         File.WriteAllBytes(tosu, TosuMarker);
         File.WriteAllBytes(Path.Combine(root, PortableArchive.OsuEnv), EnvMarker);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    static FileStream BlockFloorCommit(string folder)
+    {
+        Need(!Directory.Exists(folder) && !File.Exists(folder), "Unexpected fixture floor directory.");
+        using var id = WindowsIdentity.GetCurrent();
+        var user = id.User ?? throw new InvalidDataException("Hosted user identity is unavailable.");
+        var acl = new DirectorySecurity();
+        acl.SetOwner(user);
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None,
+            AccessControlType.Allow));
+        FileSystemAclExtensions.Create(new DirectoryInfo(folder), acl);
+        _ = CanonicalDirectory(folder);
+        return new FileStream(Path.Combine(folder, "alpha.lock"), FileMode.CreateNew,
+            FileAccess.ReadWrite, FileShare.None);
+    }
+
+    static void VerifyAcceptedFloor(string receipt, byte[] document, byte[] signature)
+    {
+        RegularFile(receipt);
+        const int header = 12;
+        Need(new FileInfo(receipt).Length == header + document.Length + signature.Length,
+            "Unexpected accepted floor record length.");
+        byte[] record = File.ReadAllBytes(receipt);
+        var bytes = record.AsSpan();
+        Need(bytes[..8].SequenceEqual("PDFLOOR1"u8) &&
+            BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(8, 4)) == document.Length &&
+            bytes.Slice(header, document.Length).SequenceEqual(document) &&
+            bytes[(header + document.Length)..].SequenceEqual(signature),
+            "Durable floor does not match the candidate signature and manifest.");
     }
 
     static void CorruptOneByte(string path)

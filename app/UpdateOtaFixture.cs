@@ -48,7 +48,7 @@ internal sealed class UpdateOtaFixture
                 Path.GetFileName(app)!="PulseDeck-v"+version)return null;
             string folder=CheckDirectory(Path.GetDirectoryName(app)!);
             string name=Path.GetFileName(folder);
-            if(name is not ("valid" or "bad-signature" or "bad-archive" or "no-ready"))return null;
+            if(name is not ("valid" or "bad-signature" or "bad-archive" or "no-ready" or "blocked-floor"))return null;
             string cases=CheckDirectory(Path.GetDirectoryName(folder)!);
             string root=CheckDirectory(Path.GetDirectoryName(cases)!);
             string leaf=Path.GetFileName(root);
@@ -75,7 +75,7 @@ internal sealed class UpdateOtaFixture
 
     internal void WriteSignal(string signal,string outcome)
     {
-        if(signal is not ("old" or "waiter" or "candidate-attempt" or "candidate" or "recovery"))
+        if(signal is not ("old" or "waiter" or "candidate-attempt" or "candidate" or "recovery" or "floor-attempt"))
             throw new InvalidDataException("Unknown fixture signal.");
         var file=Path.Combine(CheckDirectory(Signals),signal+".json");
         string pending=file+".new";

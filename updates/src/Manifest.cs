@@ -31,6 +31,15 @@ internal sealed record Manifest(string Product, int Schema, string Repository, s
     internal byte[] Json() => JsonSerializer.SerializeToUtf8Bytes(this);
     internal static Manifest Read(byte[] data, byte[] signature, string pinnedRepo, byte[] publicKey, long now)
     {
+        var m = ReadSigned(data, signature, pinnedRepo, publicKey);
+        Require(m.IssuedAt <= now + 300 && m.ExpiresAt > now, "Expired or future manifest");
+        return m;
+    }
+
+    // Only the durable version floor may use historical metadata. Package offers,
+    // staging and candidate execution must call Read, which also verifies time.
+    internal static Manifest ReadSigned(byte[] data, byte[] signature, string pinnedRepo, byte[] publicKey)
+    {
         Require(data.Length is > 0 and <= ManifestLimit && signature.Length == 64, "Invalid metadata length");
         using var ecdsa = ECDsa.Create();
         ecdsa.ImportSubjectPublicKeyInfo(publicKey, out int used);
@@ -45,8 +54,8 @@ internal sealed record Manifest(string Product, int Schema, string Repository, s
             "Unexpected product, schema or repository");
         Require(m.File == Filename(m.Version) && m.Bytes is > 0 and <= ZipLimit, "Unexpected artifact or size");
         Require(m.Sha256 != null && Regex.IsMatch(m.Sha256, @"\A[A-F0-9]{64}\z"), "Invalid SHA-256");
-        Require(m.IssuedAt > 0 && m.IssuedAt <= now + 300 && m.ExpiresAt > now &&
-            m.ExpiresAt - m.IssuedAt is > 0 and <= Lifetime, "Expired or future manifest");
+        Require(m.IssuedAt > 0 && m.ExpiresAt > m.IssuedAt &&
+            m.ExpiresAt - m.IssuedAt <= Lifetime, "Invalid manifest lifetime");
         return m;
     }
 }

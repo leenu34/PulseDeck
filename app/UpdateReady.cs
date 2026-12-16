@@ -85,7 +85,11 @@ internal sealed class UpdateReadyChannel : IDisposable
     // To be called from the launcher holding its own Process handle for the verified
     // child. The package identity is independently fixed by that caller, never by
     // this pipe. The child must also still be alive when acknowledgement arrives.
-    internal async Task<CandidateReadyResult> WaitForReadyAsync(Process child,TimeSpan limit,CancellationToken token)
+    // Product callers persist the authenticated candidate's accepted floor through
+    // this hook. Refusal, exception or deadline failure sends no ACK. A durable
+    // floor already committed before a lost ACK is deliberately not rolled back.
+    internal async Task<CandidateReadyResult> WaitForReadyAsync(Process child,TimeSpan limit,CancellationToken token,
+        Func<CancellationToken,Task<bool>>? beforeAcknowledgement=null)
     {
         if(Interlocked.Exchange(ref accepted,1)!=0)return CandidateReadyResult.Unavailable;
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -116,7 +120,20 @@ internal sealed class UpdateReadyChannel : IDisposable
             {
                 await pipe.ReadExactlyAsync(ready,ct).AsTask().WaitAsync(ct).ConfigureAwait(false);
                 if(!CryptographicOperations.FixedTimeEquals(ready,expected))return CandidateReadyResult.InvalidProof;
+                ct.ThrowIfCancellationRequested();
                 if(child.HasExited)return CandidateReadyResult.NoReady;
+                if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out attached)||attached!=(uint)childPid)
+                    return CandidateReadyResult.IdentityMismatch;
+
+                if(beforeAcknowledgement!=null&&
+                    !await beforeAcknowledgement(ct).WaitAsync(ct).ConfigureAwait(false))
+                    return CandidateReadyResult.Unavailable;
+
+                ct.ThrowIfCancellationRequested();
+                if(child.HasExited)return CandidateReadyResult.NoReady;
+                if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out attached)||attached!=(uint)childPid||
+                    child.StartTime.ToUniversalTime().Ticks!=childTicks)
+                    return CandidateReadyResult.IdentityMismatch;
                 byte[] ack=MakePacket(2,childPid,childTicks,boot);
                 try
                 {
@@ -129,8 +146,9 @@ internal sealed class UpdateReadyChannel : IDisposable
             finally{CryptographicOperations.ZeroMemory(ready);CryptographicOperations.ZeroMemory(expected);}
         }
         catch(OperationCanceledException){return CandidateReadyResult.NoReady;}
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException or
-            InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+        catch(Exception ex) when(ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or
+            InvalidOperationException or NotSupportedException or CryptographicException or
+            System.Security.SecurityException or System.ComponentModel.Win32Exception)
         {return CandidateReadyResult.Unavailable;}
     }
 

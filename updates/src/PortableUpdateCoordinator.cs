@@ -6,11 +6,17 @@ namespace PulseDeck.Updates;
 
 public sealed class PortableUpdateCandidate
 {
-    internal PortableUpdateCandidate(string version, string executable, string exeHash, long exeBytes, Manifest archive)
+    internal PortableUpdateCandidate(string version, string executable, string exeHash, long exeBytes,
+        Manifest archive, ReleaseFeed.Offer? signedReceipt = null, object? verificationOrigin = null)
     {
         Version = version; ExecutablePath = executable; ExecutableSha256 = exeHash; ExecutableBytes = exeBytes;
         ArchiveSha256 = archive.Sha256; ArchiveBytes = archive.Bytes;
+        SignedArchive = archive; SignedReceipt = signedReceipt; VerificationOrigin = verificationOrigin;
     }
+
+    internal Manifest SignedArchive { get; }
+    internal ReleaseFeed.Offer? SignedReceipt { get; }
+    internal object? VerificationOrigin { get; }
 
     public string Version { get; }
     public string ExecutablePath { get; }
@@ -34,33 +40,79 @@ public sealed class PortableExecutableLease : IDisposable
 public sealed class PortableUpdateCoordinator : IDisposable
 {
     readonly ReleaseFeed feed;
-    readonly UpdateVersion installed, floor;
+    readonly UpdateVersion installed, baselineFloor;
     readonly string parent;
+    readonly AcceptedUpdateFloor? floorStore;
     readonly SemaphoreSlim staging = new(1, 1);
+    readonly object verificationOrigin = new();
+    readonly record struct Floor(UpdateVersion Version, Manifest? Receipt);
 
     // Transfer ownership of the feed. Trust comes from release-time pins, never from an offer.
     public PortableUpdateCoordinator(ReleaseFeed pinnedFeed, string installedVersion, string executableDirectory,
         string? lastAcceptedVersion = null)
+        : this(pinnedFeed, installedVersion, executableDirectory, lastAcceptedVersion, null) { }
+
+    internal PortableUpdateCoordinator(ReleaseFeed pinnedFeed, string installedVersion, string executableDirectory,
+        string? lastAcceptedVersion, AcceptedUpdateFloor? floorStore)
     {
         ArgumentNullException.ThrowIfNull(pinnedFeed);
         feed = pinnedFeed;
         installed = Parse(installedVersion);
         var previous = lastAcceptedVersion is null ? installed : Parse(lastAcceptedVersion);
-        floor = installed.CompareWithin(previous) >= 0 ? installed : previous;
+        baselineFloor = installed.CompareWithin(previous) >= 0 ? installed : previous;
         parent = Path.GetDirectoryName(LocalInstall(executableDirectory))!;
+        this.floorStore = floorStore;
     }
 
-    public Task<ReleaseFeed.Offer?> CheckAsync(CancellationToken cancellation = default) =>
-        feed.CheckAsync(floor.ToString(), cancellation);
+    Floor ReadFloor()
+    {
+        var receipt = floorStore?.Read(feed, installed);
+        if (receipt == null) return new(baselineFloor, null);
+        var accepted = Parse(receipt.Version);
+        return accepted.CompareWithin(baselineFloor) >= 0 ? new(accepted, receipt) : new(baselineFloor, null);
+    }
 
-    public async Task<PortableUpdateCandidate> StageAsync(ReleaseFeed.Offer offer, bool approved,
-        CancellationToken cancellation = default)
+    int CheckCandidateVersion(Manifest m, Floor floor)
+    {
+        var version = Parse(m.Version);
+        Require(version.CompareWithin(installed) > 0, "Candidate not newer than the running build");
+        int difference = version.CompareWithin(floor.Version);
+        Require(difference >= 0, "Candidate below accepted version");
+        if (difference == 0 && floor.Receipt != null)
+            Require(ReleaseFeed.SameArchive(m, floor.Receipt), "Accepted release identity changed");
+        return difference;
+    }
+
+    public async Task<ReleaseFeed.Offer?> CheckAsync(CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var floor = ReadFloor();
+        var retry = floor.Version.CompareWithin(installed) > 0 ? floor.Receipt : null;
+        var offer = await feed.CheckAsync(floor.Version, retry, cancellation).ConfigureAwait(false);
+        if (offer == null) return null;
+        var m = feed.Authenticate(offer.Document, offer.Signature, installed);
+        var latest = ReadFloor();
+        int difference = CheckCandidateVersion(m, latest);
+        return difference > 0 || latest.Receipt != null ? offer : null;
+    }
+
+    public Task<PortableUpdateCandidate> StageAsync(ReleaseFeed.Offer offer, bool approved,
+        CancellationToken cancellation = default) => PrepareAsync(offer, approved, false, cancellation);
+
+    /// <summary>After an explicit update click, reuse only a completely reverified exact sibling, never overwrite it.</summary>
+    public Task<PortableUpdateCandidate> StageOrReuseExactAsync(ReleaseFeed.Offer offer, bool approved,
+        CancellationToken cancellation = default) => PrepareAsync(offer, approved, true, cancellation);
+
+    async Task<PortableUpdateCandidate> PrepareAsync(ReleaseFeed.Offer offer, bool approved, bool reuse,
+        CancellationToken cancellation)
     {
         if (!approved) throw new OperationCanceledException("Download not approved");
         cancellation.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(offer);
-        var m = feed.Authenticate(offer.Document, offer.Signature, floor);
-        Require(Parse(m.Version).CompareWithin(floor) > 0, "Not newer");
+        var m = feed.Authenticate(offer.Document, offer.Signature, installed);
+        var floor = ReadFloor();
+        int order = CheckCandidateVersion(m, floor);
+        Require(order > 0 || (reuse && floor.Receipt != null), "Not newer");
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows portable update only");
         if (!await staging.WaitAsync(0, cancellation).ConfigureAwait(false))
             throw new InvalidOperationException("Another update is staging");
@@ -71,13 +123,24 @@ public sealed class PortableUpdateCoordinator : IDisposable
         {
             VerifyDirectory(parent);
             var dst = CandidateDirectory(m.Version);
+            if (reuse && Directory.Exists(dst))
+            {
+                var ready = await VerifyDirectoryCandidateAsync(dst, m.Version, cancellation).ConfigureAwait(false);
+                Require(ReleaseFeed.SameArchive(m, ready.SignedArchive), "Existing candidate differs from the signed offer");
+                return ready;
+            }
             RequireMissing(dst);
+            // Equal-floor recovery is a local retry, never a new download.
+            Require(order > 0, "The accepted candidate is not available for a local retry");
             EnsureSpace(m.Bytes);
             CreatePrivateStage(temp);
             ownsTemp = true;
             var receipt = Directory.CreateDirectory(Inside(temp, Receipt)).FullName;
             VerifyDirectory(receipt);
-            var saved = await feed.StageAfterApprovalAsync(offer, floor.ToString(), receipt, true, cancellation).ConfigureAwait(false);
+            var downloadFloor = ReadFloor();
+            Require(CheckCandidateVersion(m, downloadFloor) > 0, "Candidate no longer newer before download");
+            var saved = await feed.StageAfterApprovalAsync(offer, downloadFloor.Version.ToString(), receipt, true, cancellation)
+                .ConfigureAwait(false);
 
             using (var zip = OpenVerified(saved))
             {
@@ -109,7 +172,8 @@ public sealed class PortableUpdateCoordinator : IDisposable
             RequireMissing(dst);
             Directory.Move(temp, dst); // Same parent and volume. Never an overwrite or replacement.
             ownsTemp = false;
-            return new(m.Version, Inside(dst, PortableArchive.Exe), prepared.ExecutableSha256, prepared.ExecutableBytes, m);
+            return new(m.Version, Inside(dst, PortableArchive.Exe), prepared.ExecutableSha256, prepared.ExecutableBytes,
+                prepared.SignedArchive, prepared.SignedReceipt, verificationOrigin);
         }
         finally
         {
@@ -121,8 +185,10 @@ public sealed class PortableUpdateCoordinator : IDisposable
     /// <summary>Re-derive the sibling from local install + canonical version; caller cannot provide an EXE path.</summary>
     public Task<PortableUpdateCandidate> LoadAndVerifyCandidateAsync(string version, CancellationToken cancellation = default)
     {
+        cancellation.ThrowIfCancellationRequested();
         var parsed = Parse(version);
-        Require(parsed.CompareWithin(installed) > 0 && parsed.CompareWithin(floor) >= 0, "Candidate below accepted version");
+        Require(parsed.CompareWithin(installed) > 0 && parsed.CompareWithin(ReadFloor().Version) >= 0,
+            "Candidate below accepted version");
         return VerifyDirectoryCandidateAsync(CandidateDirectory(version), version, cancellation);
     }
 
@@ -154,6 +220,26 @@ public sealed class PortableUpdateCoordinator : IDisposable
         catch { await file.DisposeAsync().ConfigureAwait(false); throw; }
     }
 
+    /// <summary>Call after a valid child READY while the inspected candidate lease is held, before the final ACK.</summary>
+    public Task<bool> RecordAcceptedBeforeAckAsync(PortableUpdateCandidate candidate, CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(candidate);
+        var store = floorStore;
+        if (store == null) return Task.FromResult(false);
+        Require(ReferenceEquals(candidate.VerificationOrigin, verificationOrigin) &&
+            string.Equals(candidate.ExecutablePath, Inside(CandidateDirectory(candidate.Version), PortableArchive.Exe),
+                StringComparison.OrdinalIgnoreCase), "Acceptance must use this coordinator's inspected candidate");
+        var proof = candidate.SignedReceipt ?? throw new InvalidDataException("Candidate has no verified receipt");
+        return Task.Run(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            _ = CheckCandidateVersion(candidate.SignedArchive, ReadFloor());
+            return store.Commit(feed, installed, proof.Document, proof.Signature, candidate.SignedArchive,
+                cancellation);
+        }, cancellation);
+    }
+
     string CandidateDirectory(string version) => Inside(parent, "PulseDeck-v" + Parse(version));
 
     void EnsureSpace(long need)
@@ -169,9 +255,9 @@ public sealed class PortableUpdateCoordinator : IDisposable
         string receipt = Inside(directory, Receipt);
         var doc = await ReadBoundedAsync(Inside(receipt, Name), ManifestLimit, token).ConfigureAwait(false);
         var sig = await ReadBoundedAsync(Inside(receipt, Name + ".sig"), 64, token).ConfigureAwait(false);
-        var m = feed.Authenticate(doc, sig, floor);
-        Require(m.Version == version && Parse(m.Version).CompareWithin(installed) > 0 &&
-            Parse(m.Version).CompareWithin(floor) >= 0, "Signed version does not match candidate");
+        var m = feed.Authenticate(doc, sig, installed);
+        Require(m.Version == version, "Signed version does not match candidate");
+        _ = CheckCandidateVersion(m, ReadFloor());
         await using var zip = OpenVerified(Inside(receipt, m.File));
         await VerifyZipAsync(zip, m, token).ConfigureAwait(false);
         using var archive = PortableArchive.Open(zip);
@@ -190,9 +276,12 @@ public sealed class PortableUpdateCoordinator : IDisposable
             Require(actual == expected, "Candidate file differs from signed archive");
             if (entry.Relative == PortableArchive.Exe) { exeDigest = actual; exeBytes = entry.Zip.Length; }
         }
-        _ = feed.Authenticate(doc, sig, floor);
+        token.ThrowIfCancellationRequested();
+        _ = feed.Authenticate(doc, sig, installed);
+        _ = CheckCandidateVersion(m, ReadFloor());
         Require(exeDigest is not null, "Missing signed executable");
-        return new(version, Inside(directory, PortableArchive.Exe), exeDigest!, exeBytes, m);
+        return new(version, Inside(directory, PortableArchive.Exe), exeDigest!, exeBytes, m,
+            new ReleaseFeed.Offer(m, doc, sig), verificationOrigin);
     }
 
     static void VerifyInventory(string root, PortableArchive.Plan plan, Manifest m, CancellationToken token)

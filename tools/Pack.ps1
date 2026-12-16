@@ -141,6 +141,7 @@ if ($WithOtaSource) {
         'updates\waiter\WaiterHost.cs',
         'updates\waiter\SignedCandidateBoundary.cs',
         'updates\waiter\RestartAfterExitAdapter.cs',
+        'updates\src\AcceptedUpdateFloor.cs',
         'updates\src\Manifest.cs',
         'updates\src\PortableArchive.cs',
         'updates\src\PortablePaths.cs',
