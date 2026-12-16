@@ -1,0 +1,71 @@
+name: Review alternative Intiface Windows target
+on:
+  push:
+    branches: [check/intiface-gnullvm]
+permissions:
+  contents: read
+jobs:
+  target:
+    if: github.repository == 'leenu34/PulseDeck'
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: buttplugio/buttplug
+          ref: 6d879ff831bcf175249c094ff7ada76b1dee7bc2
+          path: engine-ci-work/upstream
+          persist-credentials: false
+      - name: Verify pinned target and dependency graph
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolchain = 'nightly-2026-09-28'
+          $target = 'x86_64-pc-windows-gnullvm'
+          $upstream = Join-Path (Get-Location) 'engine-ci-work/upstream'
+          $patch = Join-Path (Get-Location) 'engine/embedded/rust-fork/pulsedeck-auth-stdin-v1.patch'
+          $lock = Join-Path (Get-Location) 'engine/embedded/rust-fork/approved-lock/Cargo.lock'
+          if ((git -C $upstream rev-parse HEAD) -cne '6d879ff831bcf175249c094ff7ada76b1dee7bc2') { throw 'Unexpected upstream' }
+          if ((Get-FileHash $patch).Hash -cne '05F1CA97F607A0D5E91CB069798F5BC2A30B923AA2352CC2E780AC61F667F06F' -or (Get-FileHash $lock).Hash -cne 'EB6915B8E3694DD239E2E98279B273E37FBBC74A7B7F14EB8F4C3F360624B2BD') { throw 'Unexpected patch or lock' }
+          git -C $upstream apply --check $patch
+          if ($LASTEXITCODE) { throw 'Patch check failed' }
+          git -C $upstream apply $patch
+          if ($LASTEXITCODE) { throw 'Patch apply failed' }
+          Copy-Item -LiteralPath $lock -Destination (Join-Path $upstream 'Cargo.lock')
+          rustup toolchain install $toolchain --profile minimal --target $target
+          if ($LASTEXITCODE) { throw 'Target installation failed' }
+          $identity = @(rustc "+$toolchain" -Vv)
+          if ($LASTEXITCODE -or $identity -notcontains 'commit-hash: d080e7dff1b0fc54541545252818f8cccf995d05') { throw 'Unexpected Rust compiler' }
+          $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP 'intiface-gnullvm-cargo'
+          $env:CARGO_REGISTRIES_CRATES_IO_PROTOCOL = 'sparse'
+          Push-Location $upstream
+          try {
+            $graph = @(cargo "+$toolchain" tree --locked --target $target -p intiface-engine -e normal,build --prefix none --format '{p}')
+            if ($LASTEXITCODE) { throw 'Engine target graph failed' }
+            $deps = $graph -join "`n"
+            if ($deps -match '(?im)\b(?:buttplug_server_hwmgr_sdl_gamepad|sdl3(?:[-_][\w-]+)?) v\d') { throw 'Unexpected SDL dependency' }
+            $sdk = Join-Path $env:RUNNER_TEMP 'llvm-mingw.zip'
+            curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --max-filesize 210000000 --max-time 150 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip' --output $sdk
+            if ($LASTEXITCODE -or (Get-FileHash $sdk).Hash -cne '3A8A99A53BA23F48E8F9C41214E3170A97AEB1B0B7D9DD2EB4E2C514669A2797') { throw 'Unexpected LLVM-MinGW toolchain payload' }
+            $sdkRoot = Join-Path $env:RUNNER_TEMP 'llvm-mingw'
+            Expand-Archive -LiteralPath $sdk -DestinationPath $sdkRoot
+            $sdkBin = Join-Path $sdkRoot 'llvm-mingw-20261215-ucrt-x86_64/bin'
+            $linker = Join-Path $sdkBin 'x86_64-w64-mingw32-clang.exe'
+            if (!(Test-Path -LiteralPath $linker -PathType Leaf)) { throw 'Pinned target linker not found' }
+            $env:PATH = "$sdkBin;$env:PATH"
+            $src = Join-Path $env:RUNNER_TEMP 'gnullvm.rs'
+            $exe = Join-Path $env:RUNNER_TEMP 'gnullvm.exe'
+            'fn main() { println!("gnullvm-ok"); }' | Set-Content -LiteralPath $src -Encoding utf8
+            rustc "+$toolchain" --target $target -C "linker=$linker" $src -o $exe
+            if ($LASTEXITCODE) { throw 'Pinned LLVM linker failed' }
+            $marker = & $exe
+            if ($LASTEXITCODE -or $marker -cne 'gnullvm-ok') { throw 'Hosted executable smoke failed' }
+            [pscustomobject]@{ qaOnly=$true; target=$target; lockedDependencies=@($graph | Sort-Object -Unique).Count; hasAwsLc=($deps -match '(?im)^aws-lc-sys '); engineBuilt=$false } | ConvertTo-Json -Compress
+          } finally { Pop-Location }
