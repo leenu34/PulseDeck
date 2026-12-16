@@ -51,6 +51,7 @@ public partial class MainWindow : Window
         updateTransport = check ? null : transport;
         devicePanel=catalog??(check?null:new ProductDevicePanelController());
         InitializeComponent();
+        AddHandler(ProfileDevicePickerRequest.OpenEvent,new RoutedEventHandler(OpenDevicePickerFromProfile));
         BuildCards();
         if (!check)
         {
@@ -217,7 +218,7 @@ public partial class MainWindow : Window
                 var osuGame=Find("osu!",pid);var csGame=Find("cs2",pid);
                 legacy=LegacyIsOpen(); central=Find("intiface_central",0).Open;
                 osuOn=osuGame.Open;csOn=csGame.Open;
-                if(AutoPick.IsChecked==true&&!busy&&Overlay.Visibility!=Visibility.Visible&&UpdateOverlay.Visibility!=Visibility.Visible&&DevicesOverlay.Visibility!=Visibility.Visible)
+                if(!preserveCatalogProfile&&AutoPick.IsChecked==true&&!busy&&Overlay.Visibility!=Visibility.Visible&&UpdateOverlay.Visibility!=Visibility.Visible&&DevicesOverlay.Visibility!=Visibility.Visible)
                 {
                     var game=osuGame.Focused?"osu":csGame.Focused?"cs2":null;
                     if(game!=null && cards.TryGetValue(game,out var card) && card.Card.IsChecked!=true)
@@ -304,7 +305,8 @@ public partial class MainWindow : Window
     void KeyPressed(object sender, KeyEventArgs e)
     {
         if(e.Key!=Key.Escape)return;
-        if(DevicesOverlay.Visibility==Visibility.Visible){ShowDevices(false);e.Handled=true;}
+        if(profileCatalogOpening){profileCatalogOpening=false;e.Handled=true;}
+        else if(DevicesOverlay.Visibility==Visibility.Visible){ShowDevices(false);e.Handled=true;}
         else if(UpdateOverlay.Visibility==Visibility.Visible){ShowUpdates(false);e.Handled=true;}
         else if(Overlay.Visibility==Visibility.Visible){ShowHelp(false);e.Handled=true;}
         else if(LiveShell.Visibility==Visibility.Visible&&!busy){e.Handled=true;_ = Disarm();}
@@ -499,17 +501,17 @@ public partial class MainWindow : Window
 
     async void ContinueWithoutDevice(object sender,RoutedEventArgs e)
     {
-        if(OpenProfileWithoutDevice.Visibility!=Visibility.Visible||deviceScanBusy)return;
+        if(OpenProfileWithoutDevice.Visibility!=Visibility.Visible||!OpenProfileWithoutDevice.IsEnabled||
+            DevicesOverlay.Visibility!=Visibility.Visible||deviceScanBusy||deviceCatalogRoute is not { } route)return;
         ShowDevices(false);
-        await OpenSelectedProfileAsync(withoutDevice:true);
+        await OpenSelectedProfileAsync(withoutDevice:true,route:route);
     }
 
-    async Task OpenSelectedProfileAsync(bool withoutDevice=false)
+    async Task OpenSelectedProfileAsync(bool withoutDevice=false,DeviceCatalogRoute? route=null)
     {
-        if(preview||busy||closed||selected==null||updateRunning||deviceScanBusy||UpdateOverlay.Visibility==Visibility.Visible||DevicesOverlay.Visibility==Visibility.Visible)return;
-        var id=selected.GameId;
-        Refresh();
-        if(!Start.IsEnabled)return;
+        if(preview||busy||closed||updateRunning||deviceScanBusy||UpdateOverlay.Visibility==Visibility.Visible||DevicesOverlay.Visibility==Visibility.Visible)return;
+        string? id=route?.GameId??selected?.GameId;
+        if(id==null||!RefreshPinnedCatalogProfile(id)||!Start.IsEnabled)return;
         if(dashboardAction==DashboardAction.ShowTosuHelp)
         {
             Notify(tosuHelp);
@@ -517,8 +519,7 @@ public partial class MainWindow : Window
         }
         if(dashboardAction==DashboardAction.ChooseDevice&&!withoutDevice)
         {
-            ShowDevices(true);
-            if(DevicesOverlay.Visibility==Visibility.Visible) OpenProfileWithoutDevice.Visibility=Visibility.Visible;
+            ShowDevices(true,route??new DeviceCatalogRoute(id,false));
             return;
         }
         if(dashboardAction!=DashboardAction.OpenProfile&&dashboardAction!=DashboardAction.ChooseDevice)return;
@@ -540,7 +541,15 @@ public partial class MainWindow : Window
                 {blockedUntilRestart=true;ShowDashboard();Notify(session.Fault??"Профиль не запустился.");}
                 else ProfileNote.Text="Не удалось запустить профиль. Вернись к списку игр.";
             }
-            else ProfileNote.Text="Стоп отключает реакцию. После потери фокуса или связи включи её снова вручную.";
+            else
+            {
+                if(route is { } destination)
+                {
+                    if(session.View is CsProfile.CsPane cs)cs.ResumeGuideFromCatalog(withoutDevice,destination.SetupConfirmed);
+                    else if(session.View is OsuProfile.OsuPane osu)osu.ResumeGuideFromCatalog(withoutDevice);
+                }
+                ProfileNote.Text="Стоп отключает реакцию. После потери фокуса или связи включи её снова вручную.";
+            }
         }
         catch
         {

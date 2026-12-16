@@ -348,7 +348,7 @@
                          Text="Intiface не подключён" TextWrapping="Wrap" Foreground="#E1E3F1"/>
             </DockPanel>
             <DockPanel Margin="0,8,0,0">
-              <Button x:Name="Scan" Background="#24423F" Foreground="#96F6DE" DockPanel.Dock="Right" Margin="10,0,0,0" Click="Find" Content="Найти"/>
+              <Button x:Name="Scan" Background="#24423F" Foreground="#96F6DE" DockPanel.Dock="Right" Margin="10,0,0,0" Click="GuideOpenDevicePicker" Content="Найти"/>
               <Grid>
                 <ComboBox x:Name="Devices" VerticalContentAlignment="Center" Padding="9,5" FontSize="14"
                           Foreground="#F5F5FB" AutomationProperties.Name="Устройство Intiface"

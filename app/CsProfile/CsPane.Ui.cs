@@ -46,6 +46,24 @@ public partial class CsPane
         GuidedProfileFlow.Show(GuideActionMode,p.Stage==GuidedStage.Start);
     }
 
+    void GuideOpenDevicePicker(object sender,RoutedEventArgs e)
+    {
+        if(!Scan.IsEnabled||GuideDevicePanel.Visibility!=Visibility.Visible)return;
+        var request=new ProfileDevicePickerRequest(this,gsi!=null&&guidedGsiConfirmed);
+        RaiseEvent(request);
+        if(!request.Handled)Find(sender,e); // No embedded engine: original Central-capable route.
+    }
+
+    internal void ResumeGuideFromCatalog(bool withoutDevice,bool setupConfirmed)
+    {
+        if(selfCheck||closing||running||stopping)return;
+        // A prior confirmed setup is only a display milestone. The newly
+        // opened listener must be alive; no device/arming state is copied.
+        if(setupConfirmed&&gsi!=null)guidedGsiConfirmed=true;
+        if(withoutDevice&&Dry.IsChecked==true)guide.AcceptDry();
+        UpdateGuide();
+    }
+
     void GuideSelectionChanged(object sender,SelectionChangedEventArgs e)
     {
         if(GuideDeviceIsLive())guide.AcceptDevice();

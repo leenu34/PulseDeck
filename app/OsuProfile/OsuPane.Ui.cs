@@ -39,6 +39,21 @@ public partial class OsuPane
 
     }
 
+    void GuideOpenDevicePicker(object sender,RoutedEventArgs e)
+    {
+        if(!Scan.IsEnabled||GuideDevicePanel.Visibility!=Visibility.Visible)return;
+        var request=new ProfileDevicePickerRequest(this,false);
+        RaiseEvent(request);
+        if(!request.Handled)Find(sender,e); // No embedded engine: original Central-capable route.
+    }
+
+    internal void ResumeGuideFromCatalog(bool withoutDevice)
+    {
+        if(preview||closing||running||stopping)return;
+        if(withoutDevice&&Dry.IsChecked==true)guide.AcceptDry();
+        UpdateGuide();
+    }
+
     void GuideSelectionChanged(object sender,SelectionChangedEventArgs e)
     {
         if(GuideDeviceIsLive())guide.AcceptDevice();
