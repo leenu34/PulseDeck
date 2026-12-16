@@ -343,7 +343,7 @@
        <Button x:Name="SelectDeviceButton" Grid.Column="2" Height="42" IsEnabled="False" Click="SelectDeviceClicked" Content="Выбрать"/>
        <Button x:Name="DismissDevices" Grid.Column="4" Height="42" Click="CloseDevices" Content="К профилям"/>
       </Grid>
-      <Button x:Name="OpenProfileWithoutDevice" Content="Продолжить без вибрации" Visibility="Collapsed"
+      <Button x:Name="OpenProfileWithoutDevice" Content="Открыть профиль без общего поиска" ToolTip="В профиле можно нажать «Найти» и подключить устройство через Intiface Central." Visibility="Collapsed"
               HorizontalAlignment="Left" Margin="0,10,0,0" Click="ContinueWithoutDevice"/>
      </StackPanel>
     </Border>

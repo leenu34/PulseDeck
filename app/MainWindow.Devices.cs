@@ -24,6 +24,8 @@ public partial class MainWindow
     readonly record struct DeviceCatalogRoute(string GameId,bool SetupConfirmed);
     DeviceCatalogRoute? deviceCatalogRoute;
 
+    static bool IsCentralOpen()=>Find("intiface_central",0).Open||Find("IntifaceCentral",0).Open;
+
     void ShowDevices(bool show,DeviceCatalogRoute? route=null)
     {
         if(show)
@@ -71,7 +73,7 @@ public partial class MainWindow
         // Central-capable route through this same button if Central is already open.
         try
         {
-            if(Find("intiface_central",0).Open){e.Handled=false;return;}
+            if(IsCentralOpen()){e.Handled=false;return;}
         }
         catch {return;}
         var route=new DeviceCatalogRoute(active.GameId,request.SetupConfirmed);
