@@ -1,0 +1,62 @@
+name: Alpha.9 UI review previews
+
+on:
+  push:
+    branches:
+      - 'check/ui-previews'
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 74a994c2941caf5e44bb80378653943a7aa2b53e
+          persist-credentials: false
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        with:
+          dotnet-version: '10.0.203'
+      - name: Render four in-app views with fixture data only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
+            throw 'UI rendering only on hosted Windows.'
+          }
+          dotnet restore app/PulseDeck.csproj --source https://api.nuget.org/v3/index.json
+          if ($LASTEXITCODE -ne 0) { throw 'Preview restore failed.' }
+          $appDir = Join-Path $env:RUNNER_TEMP 'pulsedeck-ui-build'
+          dotnet build app/PulseDeck.csproj -c Release --no-restore -o $appDir
+          if ($LASTEXITCODE -ne 0) { throw 'Preview compile failed.' }
+          $out = Join-Path $env:RUNNER_TEMP 'pulsedeck-ui-shots'
+          [void][IO.Directory]::CreateDirectory($out)
+          $exe = Join-Path $appDir 'PulseDeck.exe'
+          $views = [ordered]@{'01-home'='osu';'02-devices'='devices';'03-cs2'='cs2-pane';'04-updates'='updates'}
+          foreach ($label in $views.Keys) {
+            $png = Join-Path $out "PulseDeck-Alpha9-$label.png"
+            $info = [Diagnostics.ProcessStartInfo]::new($exe)
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+            $info.WorkingDirectory = $appDir
+            foreach ($value in @('--check',$png,$views[$label])) { $info.ArgumentList.Add($value) }
+            $child = [Diagnostics.Process]::Start($info)
+            try {
+              if (!$child.WaitForExit(25000)) { $child.Kill(); throw "Preview timed out: $label" }
+              if ($child.ExitCode -ne 0 -or !(Test-Path -LiteralPath $png -PathType Leaf)) { throw "Preview failed: $label ($($child.ExitCode))" }
+              if ((Get-Item -LiteralPath $png).Length -lt 10000) { throw "Unexpected empty preview $label" }
+            } finally { $child.Dispose() }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pulse-alpha9-ui-review-74a994c
+          path: ${{ runner.temp }}/pulsedeck-ui-shots/*.png
+          if-no-files-found: error
+          retention-days: 7
