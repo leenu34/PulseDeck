@@ -1,0 +1,538 @@
+--- a/crates/buttplug_transport_websocket_tungstenite/Cargo.toml
++++ b/crates/buttplug_transport_websocket_tungstenite/Cargo.toml
+@@ -37,4 +37,6 @@
+ rustls = { version = "0.23.45", default-features = false, features = ["ring"]}
+ tokio = { version = "1.53.1", features = ["sync", "macros", "io-util"] }
+ tracing = "0.1.44"
++subtle = { version = "=2.6.1", default-features = false }
++zeroize = { version = "=1.9.1", default-features = false }
+ url = "2.5.8"
+--- a/crates/buttplug_transport_websocket_tungstenite/src/lib.rs
++++ b/crates/buttplug_transport_websocket_tungstenite/src/lib.rs
+@@ -18,5 +18,5 @@
+ 
+ pub use websocket_server::{
+   ButtplugWebsocketServerTransport,
+-  ButtplugWebsocketServerTransportBuilder,
++  ButtplugWebsocketServerTransportBuilder, PulseDeckWebsocketAuth,
+ };
+--- a/crates/buttplug_transport_websocket_tungstenite/src/websocket_server.rs
++++ b/crates/buttplug_transport_websocket_tungstenite/src/websocket_server.rs
+@@ -19,6 +19,12 @@
+ };
+ use futures::{FutureExt, SinkExt, StreamExt, future::BoxFuture};
+ use std::{fmt, net::SocketAddr, sync::Arc, time::Duration};
++use subtle::ConstantTimeEq;
++use tokio_tungstenite::tungstenite::{
++  handshake::server::{ErrorResponse, Request, Response},
++  http::{StatusCode, header},
++};
++use zeroize::Zeroizing;
+ use tokio::{
+   net::{TcpListener, TcpStream},
+   select,
+@@ -26,7 +32,7 @@
+     Notify,
+     mpsc::{Receiver, Sender},
+   },
+-  time::sleep,
++  time::{sleep, timeout},
+ };
+ 
+ #[derive(Clone)]
+@@ -47,6 +53,63 @@
+     f.debug_struct("ListenerBoundCallback")
+       .finish_non_exhaustive()
+   }
++}
++
++/// Private, one-process PulseDeck bearer. Debug must never render the credential.
++#[derive(Clone)]
++pub struct PulseDeckWebsocketAuth(Arc<Zeroizing<[u8; 71]>>);
++
++impl fmt::Debug for PulseDeckWebsocketAuth {
++  fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
++    out.write_str("PulseDeckWebsocketAuth([redacted])")
++  }
++}
++
++impl PulseDeckWebsocketAuth {
++  /// Empty/zero seed is rejected before the listener is created. The caller must
++  /// generate a new cryptographically random seed for each new child process.
++  pub fn from_seed(seed: &[u8; 32]) -> Option<Self> {
++    if *seed == [0; 32] {
++      return None;
++    }
++    const HEX: &[u8; 16] = b"0123456789abcdef";
++    let mut bearer = Zeroizing::new([0u8; 71]);
++    bearer[..7].copy_from_slice(b"Bearer ");
++    for (index, byte) in seed.iter().copied().enumerate() {
++      bearer[7 + 2 * index] = HEX[usize::from(byte >> 4)];
++      bearer[8 + 2 * index] = HEX[usize::from(byte & 0x0f)];
++    }
++    Some(Self(Arc::new(bearer)))
++  }
++
++  fn verify(&self, req: &Request, expected_host: &str) -> bool {
++    if req.uri().path_and_query().map(|value| value.as_str()) != Some("/pulsedeck")
++      || req.headers().contains_key(header::ORIGIN)
++    {
++      return false;
++    }
++    let hosts = req.headers().get_all(header::HOST);
++    let mut hosts = hosts.iter();
++    if hosts.next().map(|value| value.as_bytes()) != Some(expected_host.as_bytes())
++      || hosts.next().is_some()
++    {
++      return false;
++    }
++    let vals = req.headers().get_all(header::AUTHORIZATION);
++    let mut vals = vals.iter();
++    let Some(value) = vals.next() else { return false; };
++    let value = value.as_bytes();
++    if vals.next().is_some() || value.len() != 71 {
++      return false;
++    }
++    bool::from(self.0[..].ct_eq(value))
++  }
++}
++
++fn rejected_pulsedeck_upgrade() -> ErrorResponse {
++  let mut response = ErrorResponse::new(None);
++  *response.status_mut() = StatusCode::FORBIDDEN;
++  response
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -55,6 +118,7 @@
+   listen_address: SocketAddr,
+   /// Optional callback fired after the listener is bound and the actual local port is known.
+   listener_bound_callback: Option<ListenerBoundCallback>,
++  pulsedeck_auth: Option<PulseDeckWebsocketAuth>,
+ }
+ 
+ impl Default for ButtplugWebsocketServerTransportBuilder {
+@@ -65,6 +129,7 @@
+         12345,
+       ),
+       listener_bound_callback: None,
++      pulsedeck_auth: None,
+     }
+   }
+ }
+@@ -80,10 +145,16 @@
+     self
+   }
+ 
++  pub fn pulsedeck_auth(&mut self, auth: PulseDeckWebsocketAuth) -> &mut Self {
++    self.pulsedeck_auth = Some(auth);
++    self
++  }
++
+   pub fn finish(&self) -> ButtplugWebsocketServerTransport {
+     ButtplugWebsocketServerTransport {
+       listen_address: self.listen_address.clone(),
+       listener_bound_callback: self.listener_bound_callback.clone(),
++      pulsedeck_auth: self.pulsedeck_auth.clone(),
+       disconnect_notifier: Arc::new(Notify::new()),
+     }
+   }
+@@ -218,6 +289,7 @@
+ pub struct ButtplugWebsocketServerTransport {
+   listen_address: SocketAddr,
+   listener_bound_callback: Option<ListenerBoundCallback>,
++  pulsedeck_auth: Option<PulseDeckWebsocketAuth>,
+   disconnect_notifier: Arc<Notify>,
+ }
+ 
+@@ -229,12 +301,20 @@
+   ) -> BoxFuture<'static, Result<(), ButtplugConnectorError>> {
+     let disconnect_notifier = self.disconnect_notifier.clone();
+     let listener_bound_callback = self.listener_bound_callback.clone();
++    let pulsedeck_auth = self.pulsedeck_auth.clone();
+ 
+     let addr = self.listen_address.clone();
+     debug!("Websocket: Trying to listen on {}", addr);
+     let response_sender_clone = incoming_sender;
+     let disconnect_notifier_clone = disconnect_notifier;
+     let fut = async move {
++      if pulsedeck_auth.is_some()
++        && addr != SocketAddr::from(([127, 0, 0, 1], 0))
++      {
++        return Err(ButtplugConnectorError::ConnectorGenericError(
++          "Authenticated PulseDeck mode requires an ephemeral IPv4 loopback listener".to_owned(),
++        ));
++      }
+       // Create the event loop and TCP listener we'll accept connections on.
+       let try_socket = TcpListener::bind(&addr).await;
+       debug!("Websocket: Socket bound.");
+@@ -248,6 +328,15 @@
+         )
+       })?;
+       debug!("Websocket: Listening on: {}", addr);
++      let expected_host = if pulsedeck_auth.is_some() {
++        Some(listener.local_addr().map_err(|_| {
++          ButtplugConnectorError::ConnectorGenericError(
++            "Cannot verify the authenticated listener address".to_owned(),
++          )
++        })?.to_string())
++      } else {
++        None
++      };
+       if let Some(callback) = &listener_bound_callback {
+         let local_port = listener
+           .local_addr()
+@@ -275,11 +364,28 @@
+           }
+         };
+         info!("Websocket: Got connection");
+-        let ws_stream = match tokio_tungstenite::accept_async(stream).await {
+-          Ok(ws_stream) => ws_stream,
+-          Err(err) => {
+-            error!("Websocket server accept error: {:?}", err);
+-            continue;
++        let ws_stream = if let (Some(auth), Some(host)) = (&pulsedeck_auth, &expected_host) {
++          let upgrade = tokio_tungstenite::accept_hdr_async(
++            stream, |req: &Request, response: Response| {
++              if auth.verify(req, host) {
++                Ok(response)
++              } else {
++                Err(rejected_pulsedeck_upgrade())
++              }
++            },
++          );
++          match timeout(Duration::from_secs(2), upgrade).await {
++            Ok(Ok(stream)) => stream,
++            // Never render the handshake error or request for authenticated mode.
++            _ => continue,
++          }
++        } else {
++          match tokio_tungstenite::accept_async(stream).await {
++            Ok(ws_stream) => ws_stream,
++            Err(err) => {
++              error!("Websocket server accept error: {:?}", err);
++              continue;
++            }
+           }
+         };
+         buttplug_core::spawn!(
+@@ -335,6 +441,42 @@
+   };
+   use tokio_tungstenite::connect_async;
+ 
++  #[test]
++  fn pulsedeck_preupgrade_policy_without_io() {
++    use super::{PulseDeckWebsocketAuth, Request, rejected_pulsedeck_upgrade};
++    let auth = PulseDeckWebsocketAuth::from_seed(&[0x1f; 32]).unwrap();
++    assert!(PulseDeckWebsocketAuth::from_seed(&[0; 32]).is_none());
++    assert_eq!(format!("{:?}", auth), "PulseDeckWebsocketAuth([redacted])");
++    let known_good = format!("Bearer {}", "1f".repeat(32));
++    let trusted_host = "127.0.0.1:51875";
++    let make = |path: &str, host: &str, tokens: &[&str], origin: Option<&str>| {
++      let mut builder = Request::builder().uri(path).header("host", host);
++      for &token in tokens { builder = builder.header("authorization", token); }
++      if let Some(origin) = origin { builder = builder.header("origin", origin); }
++      builder.body(()).unwrap()
++    };
++    assert!(auth.verify(&make("/pulsedeck", trusted_host, &[&known_good], None), trusted_host));
++    assert!(!auth.verify(&make("/pulsedeck", trusted_host, &[], None), trusted_host));
++    assert!(!auth.verify(&make("/pulsedeck", trusted_host, &["Bearer wrong"], None), trusted_host));
++    let wrong = format!("Bearer {}", "1e".repeat(32));
++    assert!(!auth.verify(&make("/pulsedeck", trusted_host, &[&wrong], None), trusted_host));
++    assert!(!auth.verify(&make("/pulsedeck", trusted_host, &[&known_good, &known_good], None), trusted_host));
++    for origin in ["null", "", "https://example.invalid", "http://127.0.0.1:51875"] {
++      assert!(!auth.verify(&make("/pulsedeck", trusted_host, &[&known_good], Some(origin)), trusted_host));
++    }
++    assert!(!auth.verify(&make("/pulsedeck", "localhost:51875", &[&known_good], None), trusted_host));
++    assert!(!auth.verify(&make("/pulsedeck", "127.0.0.1:51876", &[&known_good], None), trusted_host));
++    assert!(!auth.verify(&make("/pulsedeck?extra", trusted_host, &[&known_good], None), trusted_host));
++    assert!(!auth.verify(&make("/", trusted_host, &[&known_good], None), trusted_host));
++    let duplicate_host = Request::builder().uri("/pulsedeck")
++      .header("host", trusted_host).header("host", trusted_host)
++      .header("authorization", &known_good).body(()).unwrap();
++    assert!(!auth.verify(&duplicate_host, trusted_host));
++    assert_eq!(rejected_pulsedeck_upgrade().status().as_u16(), 403);
++    assert!(rejected_pulsedeck_upgrade().body().is_none());
++    assert!(rejected_pulsedeck_upgrade().headers().is_empty());
++  }
++
+   #[tokio::test]
+   async fn bind_addr_in_use_returns_structured_error() {
+     let _listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+--- a/crates/intiface_engine/Cargo.toml
++++ b/crates/intiface_engine/Cargo.toml
+@@ -58,6 +58,7 @@
+ tokio-tungstenite = "0.30.0"
+ futures-util = "0.3.34"
+ url = "2.5.8"
++zeroize = { version = "=1.9.1", default-features = false }
+ libmdns = "0.10.1"
+ tokio-stream = "0.1.19"
+ dashmap = "6.2.1"
+--- a/crates/intiface_engine/src/options.rs
++++ b/crates/intiface_engine/src/options.rs
+@@ -5,6 +5,7 @@
+ // Licensed under the BSD 3-Clause license. See LICENSE file in the project root
+ // for full license information.
+ 
++use buttplug_transport_websocket_tungstenite::PulseDeckWebsocketAuth;
+ use getset::{CopyGetters, Getters};
+ 
+ #[derive(CopyGetters, Getters, Default, Debug, Clone)]
+@@ -19,6 +20,8 @@
+   server_name: String,
+   #[getset(get = "pub")]
+   websocket_listen_address: Option<String>,
++  #[getset(get = "pub")]
++  pulsedeck_auth: Option<PulseDeckWebsocketAuth>,
+   #[getset(get = "pub")]
+   websocket_client_address: Option<String>,
+   #[getset(get_copy = "pub")]
+@@ -104,6 +107,7 @@
+       user_device_config_path: other.user_device_config_path,
+       server_name: other.server_name,
+       websocket_listen_address: other.websocket_listen_address,
++      pulsedeck_auth: None,
+       websocket_client_address: other.websocket_client_address,
+       frontend_websocket_port: other.frontend_websocket_port,
+       frontend_in_process_channel: other.frontend_in_process_channel,
+@@ -130,6 +134,13 @@
+   }
+ }
+ 
++impl EngineOptions {
++  pub fn with_pulsedeck_auth(mut self, auth: PulseDeckWebsocketAuth) -> Self {
++    self.pulsedeck_auth = Some(auth);
++    self
++  }
++}
++
+ #[derive(Default)]
+ pub struct EngineOptionsBuilder {
+   options: EngineOptions,
+--- a/crates/intiface_engine/src/buttplug_server.rs
++++ b/crates/intiface_engine/src/buttplug_server.rs
+@@ -219,6 +219,9 @@
+     })?;
+ 
+     transport_builder.listen_address(parsed_listen_address);
++    if let Some(auth) = options.pulsedeck_auth() {
++      transport_builder.pulsedeck_auth(auth.clone());
++    }
+     if let Some(on_listener_bound) = on_listener_bound {
+       transport_builder.on_listener_bound(move |bound_port| {
+         on_listener_bound(bound_port);
+--- a/crates/intiface_engine/src/engine.rs
++++ b/crates/intiface_engine/src/engine.rs
+@@ -308,6 +308,7 @@
+       });
+     }
+ 
++    let mut pulsedeck_connection_failed = false;
+     loop {
+       let session_connection_token = CancellationToken::new();
+       info!("Starting server");
+@@ -325,8 +326,16 @@
+         }
+         result = run_server(&server, options, on_listener_bound.clone()) => {
+           match result {
++            Ok(_) if options.pulsedeck_auth().is_some() => {
++              // No new listener or second session can inherit this credential.
++              exit_requested = true;
++            }
+             Ok(_) => info!("Connection dropped, restarting stay open loop."),
+             Err(e) => {
++              if options.pulsedeck_auth().is_some() {
++                pulsedeck_connection_failed = true;
++                exit_requested = true;
++              }
+               error!("Process Error: {:?}", e);
+               let error = format!("Process Error: {e:?}");
+               let port_in_use = websocket_port_in_use_error(&e);
+@@ -362,6 +371,9 @@
+     }
+     info!("Shutting down server...");
+     if let Err(e) = server.shutdown().await {
++      if options.pulsedeck_auth().is_some() {
++        pulsedeck_connection_failed = true;
++      }
+       error!("Shutdown failed: {:?}", e);
+     }
+     info!("Exiting");
+@@ -370,7 +382,11 @@
+       tokio::time::sleep(Duration::from_millis(100)).await;
+       frontend.disconnect();
+     }
+-    Ok(())
++    if pulsedeck_connection_failed {
++      Err(crate::IntifaceError::new("Authenticated PulseDeck session failed").into())
++    } else {
++      Ok(())
++    }
+   }
+ 
+   pub fn stop(&self) {
+--- a/crates/intiface_engine/src/bin/main.rs
++++ b/crates/intiface_engine/src/bin/main.rs
+@@ -9,12 +9,14 @@
+ extern crate log;
+ 
+ use argh::FromArgs;
++use buttplug_transport_websocket_tungstenite::PulseDeckWebsocketAuth;
+ use getset::{CopyGetters, Getters};
+ use intiface_engine::{
+   EngineOptions, EngineOptionsBuilder, IntifaceEngine, IntifaceEngineError, IntifaceError,
+ };
+-use std::fs;
+-use tokio::{select, signal::ctrl_c};
++use std::{fs, io::{self, Read}, time::Duration};
++use tokio::{select, signal::ctrl_c, sync::oneshot, time::timeout};
++use zeroize::Zeroizing;
+ use tracing::Level;
+ use tracing_subscriber::{
+   filter::{EnvFilter, LevelFilter},
+@@ -34,6 +36,14 @@
+   #[argh(switch)]
+   #[getset(get_copy = "pub")]
+   version: bool,
++
++  /// print the private PulseDeck handshake version and exit without starting the engine.
++  #[argh(switch)]
++  pulsedeck_auth_version: bool,
++
++  /// require a fresh 32-byte PulseDeck token and owner lifetime channel on inherited stdin.
++  #[argh(switch)]
++  pulsedeck_auth_stdin: bool,
+ 
+   /// print version and exit.
+   #[argh(switch)]
+@@ -314,9 +324,72 @@
+   }
+ }
+ 
++fn validate_pulsedeck_args(args: &IntifaceCLIArguments) -> Result<(), IntifaceError> {
++  if args.websocket_listen_address().as_deref() != Some("127.0.0.1:0")
++    || args.websocket_use_all_interfaces().is_some()
++    || args.websocket_port().is_some()
++    || args.websocket_client_address().is_some()
++    || args.frontend_websocket_port().is_some()
++    || args.rest_api_port().is_some()
++    || args.repeater
++    || args.repeater_port.is_some()
++    || args.broadcast_server_mdns()
++    || args.mdns_suffix().is_some()
++    || args.use_device_websocket_server()
++    || args.device_websocket_server_port().is_some()
++    || args.use_lovense_connect()
++    || args.use_lovense_dongle_serial()
++    || args.use_lovense_dongle_hid()
++    || args.use_serial()
++    || args.use_sdl_gamepad()
++    || args.device_config_file().is_some()
++    || args.user_device_config_file().is_some()
++    || !(500..=10000).contains(&args.max_ping_time())
++  {
++    return Err(IntifaceError::new("Invalid options for authenticated PulseDeck mode"));
++  }
++  #[cfg(debug_assertions)]
++  if args.crash_main_thread() || args.crash_task_thread() {
++    return Err(IntifaceError::new("Debug crash options unavailable in authenticated mode"));
++  }
++  Ok(())
++}
++
++async fn read_pulsedeck_owner() -> Result<(PulseDeckWebsocketAuth, oneshot::Receiver<()>), IntifaceEngineError> {
++  let (auth_tx, auth_rx) = oneshot::channel();
++  let (stop_tx, stop_rx) = oneshot::channel();
++  // Windows stdin is a blocking inherited pipe. An independent thread is usable
++  // with a Tokio timeout without blocking runtime shutdown on pending pipe reads.
++  std::thread::Builder::new().name("pulsedeck-owner-pipe".into()).spawn(move || {
++    let mut input = io::stdin().lock();
++    let mut seed = Zeroizing::new([0u8; 32]);
++    if input.read_exact(&mut seed[..]).is_err() {
++      return;
++    }
++    let auth = PulseDeckWebsocketAuth::from_seed(&seed);
++    drop(seed);
++    if auth_tx.send(auth).is_err() {
++      return;
++    }
++    let mut swallow = [0u8; 1];
++    // EOF means parent exit. Data after the single seed is a protocol failure
++    // and also stops the child. Never interpret or report that data.
++    let _ = input.read(&mut swallow);
++    let _ = stop_tx.send(());
++  })?;
++  let auth = timeout(Duration::from_secs(3), auth_rx).await.ok()
++    .and_then(Result::ok).flatten()
++    .ok_or_else(|| IntifaceError::new("PulseDeck owner credential unavailable"))?;
++  Ok((auth, stop_rx))
++}
++
+ #[tokio::main(flavor = "current_thread")] //#[tokio::main]
+ async fn main() -> Result<(), IntifaceEngineError> {
+   let args: IntifaceCLIArguments = argh::from_env();
++  if args.pulsedeck_auth_version {
++    println!("pulsedeck-auth-stdin-v1");
++    return Ok(());
++  }
+   if args.server_version() {
+     println!("{}", VERSION);
+     return Ok(());
+@@ -333,24 +406,36 @@
+     return Ok(());
+   }
+ 
+-  if args.frontend_websocket_port().is_none() {
+-    setup_console_logging(args.log());
+-  }
+-
+-  let options = EngineOptions::try_from(args).map_err(IntifaceEngineError::from)?;
+-  let engine = IntifaceEngine::default();
+-  select! {
+-    result = engine.run(&options, None, &None) => {
+-      if let Err(e) = result {
+-        println!("Server errored while running:");
+-        println!("{:?}", e);
++  if !args.pulsedeck_auth_stdin {
++    return Err(IntifaceError::new("This PulseDeck Engine build requires the authenticated owner pipe").into());
++  }
++  {
++    validate_pulsedeck_args(&args)?;
++    let (auth, mut owner_stopped) = read_pulsedeck_owner().await?;
++    if !matches!(owner_stopped.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
++      return Err(IntifaceError::new("PulseDeck owner pipe closed").into());
++    }
++    // Never initialize the default console tracing in authenticated mode: third-
++    // party protocol TRACE may include request details. Keep status coarse.
++    let options = EngineOptions::try_from(args)?.with_pulsedeck_auth(auth);
++    let engine = IntifaceEngine::default();
++    let device_configuration = None;
++    let run = engine.run(&options, None, &device_configuration);
++    tokio::pin!(run);
++    return select! {
++      result = &mut run => result.map_err(|_| IntifaceError::new("PulseDeck engine stopped with an error").into()),
++      _ = &mut owner_stopped => {
++        engine.stop();
++        timeout(Duration::from_secs(4), &mut run).await.ok()
++          .and_then(Result::ok)
++          .ok_or_else(|| IntifaceError::new("PulseDeck engine stop timed out or failed").into())
+       }
+-    }
+-    _ = ctrl_c() => {
+-      info!("Control-c hit, exiting.");
+-      engine.stop();
+-    }
+-  }
+-
+-  Ok(())
+-}
++      _ = ctrl_c() => {
++        engine.stop();
++        timeout(Duration::from_secs(4), &mut run).await.ok()
++          .and_then(Result::ok)
++          .ok_or_else(|| IntifaceError::new("PulseDeck engine stop timed out or failed").into())
++      }
++    };
++  }
++}

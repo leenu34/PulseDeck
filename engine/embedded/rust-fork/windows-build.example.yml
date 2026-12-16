@@ -1,0 +1,54 @@
+name: Build the reviewed PulseDeck Engine fork
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Require pinned dependencies and install pinned runner compiler
+        shell: pwsh
+        run: |
+          if (!(Test-Path -LiteralPath 'Cargo.lock')) { throw 'Review and commit an exact Cargo.lock first.' }
+          rustup toolchain install 1.99.0 --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run pure authorization policy
+        shell: pwsh
+        run: |
+          cargo +1.99.0 test --locked -p buttplug_transport_websocket_tungstenite pulsedeck_preupgrade_policy_without_io
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile Engine (not a hardware test)
+        shell: pwsh
+        run: |
+          cargo +1.99.0 build --locked --release -p intiface-engine --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify the exit-only capability and stage reviewed Windows binary
+        shell: pwsh
+        run: |
+          $bin = 'target/x86_64-pc-windows-msvc/release/intiface-engine.exe'
+          $probe = & $bin --pulsedeck-auth-version
+          if ($LASTEXITCODE -ne 0 -or $probe -ne 'pulsedeck-auth-stdin-v1') { throw 'Missing fork auth capability' }
+          $version = & $bin --server-version
+          if ($LASTEXITCODE -ne 0 -or $version -ne '5.0.4') { throw 'Unexpected upstream base version' }
+          New-Item -ItemType Directory -Path staging -ErrorAction Stop | Out-Null
+          Copy-Item -LiteralPath $bin -Destination 'staging/PulseDeck-IntifaceEngine.exe'
+          Copy-Item -LiteralPath 'LICENSE' -Destination 'staging/LICENSE-Buttplug.txt'
+          $hash = (Get-FileHash -LiteralPath 'staging/PulseDeck-IntifaceEngine.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $PWD 'staging/sha256.txt'), "$hash  PulseDeck-IntifaceEngine.exe" + [Environment]::NewLine)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pulsedeck-engine-windows-x64-review
+          path: staging
+          if-no-files-found: error
+          retention-days: 7
+
+# Review artifact only. This workflow does not create releases or package an app,
+# and the pure test neither starts a server nor uses Bluetooth hardware.

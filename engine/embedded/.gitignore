@@ -1,0 +1,9 @@
+**/bin/
+**/obj/
+.cache/
+.staging/
+*.zip
+*.exe
+*.dll
+*.pdb
+*.log
