@@ -154,8 +154,13 @@ public partial class CsPane
         if (Diagnostics.IsExpanded)
         {
             ClockDetail.Text = gsiDetail;
-            OutputDiagnostics.Text = $"Команд подтверждено Intiface: {acceptedPulses}\n" +
+            var summary = $"Команд подтверждено Intiface: {acceptedPulses}\n" +
                 $"Пропущено во время импульса: {busyMissSamples}";
+            var ack=Volatile.Read(ref lastPositiveSdkAckMs);
+            if(lastAcceptedFrameToCommandMs is double dispatch)
+                summary += $"\nПринятый GSI → вызов первого импульса: {dispatch:F1} мс";
+            if(ack>=0)summary += $"\nПоследняя команда → ACK Intiface: {ack:F1} мс (не время до вибрации)";
+            OutputDiagnostics.Text = summary;
             OutputDecision.Text = $"Последнее решение: {outputReason}";
             DeathAckLog.Text = deathAckLog.Count == 0 ? "Событий пока нет" : string.Join("\n", deathAckLog.Reverse());
         }

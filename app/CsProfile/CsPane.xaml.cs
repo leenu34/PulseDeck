@@ -17,7 +17,7 @@ public partial class CsPane:UserControl {
     readonly DispatcherTimer watchdog=new(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(100)};
     long? lastFrame;
     long epoch, nextConflictCheck;
-    const int StaleMs=3000;
+    const int StaleMs=3000, MaxDispatchAgeMs=250, DeathPreemptAgeMs=200;
     internal string gsiDetail="GSI: ожидание CS2";
     ButtplugClient? client;
     DeviceBackend.DeviceBackendConnection? deviceConnection;
@@ -165,23 +165,25 @@ public partial class CsPane:UserControl {
 
     // Keep ordered snapshots: collapsing to the latest could hide a death/round transition.
     // Bound the inbox and fail closed on overload rather than playing a delayed burst.
-    readonly record struct PendingFrame(JsonObject Frame,long Generation,long Received,bool Focused);
+    readonly record struct PendingFrame(JsonObject Frame,long Generation,long Received,long ReceiptStamp,bool Focused);
     const int InboxLimit=24, InboxSlice=6;
     const DispatcherPriority TelemetryPriority=DispatcherPriority.Input;
     readonly object inboxLock=new();
     readonly Queue<PendingFrame> inbox=new();
     long? inboxOverflow;
     bool inboxPosted;
-    internal int ingressLagMs { get; private set; }
+    internal double ingressLagMs { get; private set; }
+    double? lastAcceptedFrameToCommandMs;
+    double lastPositiveSdkAckMs=-1;
 
     void Receive(JsonObject frame){
-        long received=Environment.TickCount64,generation=Interlocked.Read(ref epoch);
-        Enqueue(new(frame,generation,received,CsForeground()));
+        long stamp=Stopwatch.GetTimestamp(),received=Environment.TickCount64,generation=Interlocked.Read(ref epoch);
+        Enqueue(new(frame,generation,received,stamp,CsForeground()));
     }
 
     internal void ReceiveSampleForCheck(JsonObject frame,bool focused,long? received=null){
         if(!selfCheck)throw new InvalidOperationException();
-        Enqueue(new(frame,Interlocked.Read(ref epoch),received??Environment.TickCount64,focused));
+        Enqueue(new(frame,Interlocked.Read(ref epoch),received??Environment.TickCount64,Stopwatch.GetTimestamp(),focused));
     }
 
     void Enqueue(PendingFrame sample){
@@ -217,13 +219,13 @@ public partial class CsPane:UserControl {
                 if(sample.Generation!=epoch)continue;
                 try{
                     int lag=(int)Math.Clamp(Environment.TickCount64-sample.Received,0,int.MaxValue);
-                    ingressLagMs=lag;
-                    if(lag>250){SourceLost("Задержка GSI","данные CS2 поступили слишком поздно");continue;}
+                    ingressLagMs=Stopwatch.GetElapsedTime(sample.ReceiptStamp).TotalMilliseconds;
+                    if(lag>MaxDispatchAgeMs){SourceLost("Задержка GSI","данные CS2 поступили слишком поздно");continue;}
                     var utc=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     var frame=sample.Frame;
                     if(frame["provider"]?["timestamp"] is not JsonValue ts || !ts.TryGetValue<long>(out var t)
                         || t<utc-3 || t>utc+3){SourceLost("Устаревшие данные CS2","потеряны свежие данные CS2");continue;}
-                    UpdateGame(frame,sample.Focused && (selfCheck || CsForeground()),sample.Received);
+                    ApplyGameFrame(frame,sample.Focused && (selfCheck || CsForeground()),sample.Received,sample.ReceiptStamp);
                 }catch{SourceLost("Ошибка данных GSI","некорректные данные CS2");}
             }
         }finally{
@@ -364,7 +366,12 @@ public partial class CsPane:UserControl {
                     throw new IOException("Сеанс устройства завершён.");
                 // Each command has its own deadline. Never pass the cancelled pulse token to zero.
                 using var deadline=new CancellationTokenSource(CommandTimeout);
-                try{await d.RunOutputAsync(DeviceOutput.Vibrate.Percent(x),deadline.Token).ConfigureAwait(false);}
+                try{
+                    var output=DeviceOutput.Vibrate.Percent(x);
+                    long issuedAt=x>0?Stopwatch.GetTimestamp():0;
+                    await d.RunOutputAsync(output,deadline.Token).ConfigureAwait(false);
+                    if(issuedAt!=0)Volatile.Write(ref lastPositiveSdkAckMs,Stopwatch.GetElapsedTime(issuedAt).TotalMilliseconds);
+                }
                 catch when(x==0 && ReferenceEquals(c,client) && ReferenceEquals(d,activeDevice)){
                     using var emergency=new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
                     await d.StopAsync(emergency.Token).ConfigureAwait(false);
@@ -378,6 +385,8 @@ public partial class CsPane:UserControl {
         cancel=new();running=true;wasPaused=true;hasFocusedRun=false;
         a=b=nextDeathRhythm=0;Hits.Text=Miss.Text="0";
         acceptedPulses=busyMissSamples=0;
+        lastAcceptedFrameToCommandMs=null;
+        Volatile.Write(ref lastPositiveSdkAckMs,-1);
         outputReason=send==null?"Проверка без устройства":"Жду новых событий игры";
         Footer.Text=send==null?"Проверка без вибрации. Вернись в CS2 и начни раунд.":"Реакция включена. Для остановки вернись сюда и нажми Esc.";
         LockControls();
@@ -410,8 +419,10 @@ public partial class CsPane:UserControl {
     }
     // Do not wait for the WPF message pump to send zero: even a stalled UI must not
     // extend a pulse. Only the outer method updates counters and controls on the UI.
-    static async Task<(bool failed,bool acknowledged,bool zeroConfirmed,bool positiveAttempted)> Drive(Func<double,Task> command,double strength,int ms,CancellationToken token){
+    static async Task<(bool failed,bool acknowledged,bool zeroConfirmed,bool positiveAttempted,double? dispatchMs)> Drive(
+        Func<double,Task> command,double strength,int ms,CancellationToken token,long receiptStamp){
         bool failed=false, acknowledged=false, zeroConfirmed=false, positiveAttempted=false;
+        double? dispatchMs=null;
         Task? start=null;
         async Task Zero(){
             try{await command(0).WaitAsync(TimeSpan.FromMilliseconds(1600)).ConfigureAwait(false);zeroConfirmed=true;}
@@ -421,6 +432,7 @@ public partial class CsPane:UserControl {
             token.ThrowIfCancellationRequested();
             var duration=Task.Delay(ms,token);
             positiveAttempted=true;
+            if(receiptStamp!=0)dispatchMs=Stopwatch.GetElapsedTime(receiptStamp).TotalMilliseconds;
             start=command(strength);
             if(await Task.WhenAny(start,duration).ConfigureAwait(false)==start)await start.ConfigureAwait(false);
             await duration.ConfigureAwait(false);
@@ -434,7 +446,7 @@ public partial class CsPane:UserControl {
                 await Zero().ConfigureAwait(false);
             }
         }
-        return (failed,acknowledged,zeroConfirmed && (start==null || start.IsCompleted),positiveAttempted);
+        return (failed,acknowledged,zeroConfirmed && (start==null || start.IsCompleted),positiveAttempted,dispatchMs);
     }
     // Alternating motor-on and OFF durations. An OFF gap only starts after
     // Intiface acknowledges zero. The damage slider does not control these beats.
@@ -455,7 +467,8 @@ public partial class CsPane:UserControl {
         return selfCheck || (Environment.TickCount64-frame<StaleMs &&
             ConnectedToSelection() && CsForeground() && !Conflict());
     }
-    async Task<bool> Pulse(Func<double,Task> command,CsEvent kind,CancellationToken token){
+    async Task<bool> Pulse(Func<double,Task> command,CsEvent kind,CancellationToken token,
+        long receiptTick,long receiptStamp,int firstDeathAgeLimit=MaxDispatchAgeMs){
         bool death=kind==CsEvent.Death;
         double strength=Math.Clamp(Power.Value,5,MotorLimit(allowHundredThisRun)*100)*(death?1:.7)/100;
         var rhythm=death?DeathRhythm(nextDeathRhythm):
@@ -482,10 +495,15 @@ public partial class CsPane:UserControl {
                 if(!CanContinueRhythm(command,generation,token)){
                     halt="фокус, состояние игры или соединение изменились";break;
                 }
+                // A fresh conflict/foreground check may take time. Do not start a late first beat.
+                if(i==0 && !selfCheck && Environment.TickCount64-receiptTick>firstDeathAgeLimit){
+                    halt="событие смерти устарело";break;
+                }
                 int remaining=envelope-(int)clock.ElapsedMilliseconds;
                 if(remaining<ms){halt="истёк лимит времени";break;}
             }
-            var result=await Drive(command,strength,ms,token);
+            var result=await Drive(command,strength,ms,token,i==0?receiptStamp:0);
+            if(result.dispatchMs is double dispatch)lastAcceptedFrameToCommandMs=dispatch;
             if(result.acknowledged){acknowledged=true;acceptedPulses++;}
             if(result.positiveAttempted && !result.zeroConfirmed)outputUnconfirmed=true;
             failed=result.failed || outputUnconfirmed;
@@ -520,7 +538,7 @@ public partial class CsPane:UserControl {
 
     // One priority hand-off, never a queue. Only the same active life can preempt damage.
     // Wait for the acknowledged zero. A late stop must not replay death on the next life.
-    async Task ReplaceWithDeath(Task<bool> prior,Func<double,Task> command,long eventTime,
+    async Task ReplaceWithDeath(Task<bool> prior,Func<double,Task> command,long eventTime,long receiptStamp,
         long generation,object? device,CancellationToken token){
         if(!await prior || token.IsCancellationRequested || !running || stopping || closing ||
             wasPaused || generation!=epoch || lastFrame==null ||
@@ -530,13 +548,13 @@ public partial class CsPane:UserControl {
         if(!selfCheck && (device==null || Conflict() || !ConnectedToSelection() || !CsForeground())){
             RecordDeath("Не запущено: фокус, устройство или конфликт");return;
         }
-        if(Environment.TickCount64-eventTime>200){
+        if(Environment.TickCount64-eventTime>DeathPreemptAgeMs){
             busyMissSamples++;
             outputReason="Смерть пропущена: ожидание остановки дольше 200 мс";
             RecordDeath(outputReason);
             return;
         }
-        await Pulse(command,CsEvent.Death,token);
+        await Pulse(command,CsEvent.Death,token,eventTime,receiptStamp,DeathPreemptAgeMs);
     }
 
     void ResetTracking(string why){
@@ -574,11 +592,15 @@ public partial class CsPane:UserControl {
             lastFrame=null;gsiDetail="GSI: нет данных более 3 с";
             SourceLost("Нет данных CS2","нет свежих данных CS2");
         }else{
-            gsiDetail=$"GSI: 127.0.0.1:37942 · {age} мс назад · обработка после входа {ingressLagMs} мс";
+            gsiDetail=$"GSI: 127.0.0.1:37942 · {age} мс назад · вход → обработка {ingressLagMs:F1} мс";
             if(!foreground)FocusLost();
         }
     }
-    void UpdateGame(JsonObject frame,bool foreground,long now){
+    // Kept as the clock-controlled, no-hardware fixture entry point.
+    void UpdateGame(JsonObject frame,bool foreground,long now)=>
+        ApplyGameFrame(frame,foreground,now,Stopwatch.GetTimestamp());
+
+    void ApplyGameFrame(JsonObject frame,bool foreground,long now,long receiptStamp){
         if(closing)return;
         if(lastFrame is long prev && now-prev>=StaleMs){lastFrame=null;SourceLost("Перерыв GSI","нет свежих данных CS2");}
         if(!foreground){FocusLost();return;}
@@ -617,16 +639,18 @@ public partial class CsPane:UserControl {
                 cancel=new();activeDamage=null;
                 old.Cancel();old.Dispose();
                 outputReason="Смерть: останавливаю импульс урона";
-                pulse=ReplaceWithDeath(prior,send,eventTime,epoch,activeDevice,cancel.Token);
+                pulse=ReplaceWithDeath(prior,send,eventTime,receiptStamp,epoch,activeDevice,cancel.Token);
                 return;
             }
             busyMissSamples++;
             outputReason="Без очереди: предыдущий импульс ещё активен";
             return;
         }
-        if(selected!=null && (Conflict() || Environment.TickCount64-now>250))return;
+        // A death already takes a fresh Conflict() snapshot in CanContinueRhythm before every
+        // beat (including the first). Damage has no rhythm gate, so keep its existing check.
+        if(selected!=null && ((!death && Conflict()) || Environment.TickCount64-now>MaxDispatchAgeMs))return;
         outputReason="Отправляю импульс";
-        var work=Pulse(send,sample.Event,cancel!.Token);
+        var work=Pulse(send,sample.Event,cancel!.Token,now,receiptStamp);
         activeDamage=death?null:work;
         pulse=work;
     }
@@ -652,6 +676,8 @@ public partial class CsPane:UserControl {
         Frame(100);Frame(80);Frame(80);Frame(70);
         await pulse;
         if(a!=2 || busyMissSamples!=1 || !commands.SequenceEqual(new[]{.14,0.0}))throw new Exception("Damage");
+        if(lastAcceptedFrameToCommandMs is not >=0 || Volatile.Read(ref lastPositiveSdkAckMs)>=0)
+            throw new Exception("Synthetic dispatch timing must not report an SDK ACK");
         Watchdog(true,now+3100);await stopTask;now+=3100;Frame(30);
         if(running || Dry.IsChecked!=true || commands.Count!=2 || a!=2)throw new Exception("Source didn't disarm or replayed");
         StartRun(this,new RoutedEventArgs());
