@@ -378,10 +378,12 @@
             </UniformGrid>
             <DockPanel>
               <TextBlock DockPanel.Dock="Right" FontWeight="SemiBold" Foreground="#FFC172" x:Name="PowerLabel"/>
-              <TextBlock>Максимальная сила · лимит 50 %</TextBlock>
+              <TextBlock x:Name="PowerTitle">Максимальная сила · лимит 50 %</TextBlock>
             </DockPanel>
             <Slider x:Name="Power" Minimum="5" Maximum="50" Value="20" TickFrequency="5" SmallChange="5" LargeChange="10"
                     IsSnapToTickEnabled="True" Margin="0,3,0,7" AutomationProperties.Name="Сила, проценты"/>
+            <CheckBox x:Name="AllowHundred" HorizontalAlignment="Left" IsChecked="False" Margin="0,0,0,7"
+                      ToolTip="Начни с низкой силы. Галочка сбрасывается при остановке, потере игры или устройства и не сохраняется.">Разрешить до 100% на этот сеанс</CheckBox>
             <DockPanel>
               <TextBlock DockPanel.Dock="Right" FontWeight="SemiBold" Foreground="#71E6C7" x:Name="TimeLabel"/>
               <TextBlock>Лимит длительности при уроне</TextBlock>

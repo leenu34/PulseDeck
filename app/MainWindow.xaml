@@ -101,7 +101,7 @@
       </Border>
       <TextBlock Text="PulseDeck" Margin="12,-3,0,0" FontSize="25" FontWeight="Bold" DockPanel.Dock="Left"/>
       <Border Margin="13,0,0,0" CornerRadius="5" Height="24" Padding="8,0" Background="#23262B" VerticalAlignment="Center" DockPanel.Dock="Left">
-       <TextBlock Text="ALPHA  06" FontSize="11" Foreground="#B6BCC8" FontWeight="SemiBold"/>
+       <TextBlock Text="ALPHA  07" FontSize="11" Foreground="#B6BCC8" FontWeight="SemiBold"/>
       </Border>
       <Button x:Name="HelpButton" DockPanel.Dock="Right" Height="38" Click="OpenHelp" Padding="14,6" FontSize="14" Background="#1B1D22">
        <StackPanel Orientation="Horizontal">
@@ -199,12 +199,12 @@
       <Border Height="1" Background="#353741" Margin="0,19"/>
       <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#86F4CC" Text="Первый запуск"/>
       <TextBlock FontSize="15" Margin="0,8,0,0" Foreground="#D9DDE5" TextWrapping="Wrap" LineHeight="22"
-          Text="1. Открой профиль в PulseDeck. Для osu!lazer сбор данных запустит tosu в фоне. Для CS2 настрой GSI внутри профиля и перезапусти игру, если она была открыта.&#x0a;2. Запусти игру обычным способом. Начни проверку без вибрации и посмотри, растут ли счётчики. Taiko и Catch работают только без вибрации.&#x0a;3. Для устройства запусти Start Engine в Intiface Central. В PulseDeck нажми «Найти», выбери устройство и включи реакцию вручную."/>
+          Text="1. Открой профиль в PulseDeck. Для osu!lazer сбор данных запустит tosu в фоне. Для CS2 настрой GSI внутри профиля и перезапусти игру, если она была открыта.&#x0a;2. Запусти игру обычным способом. Начни проверку без вибрации и посмотри, растут ли счётчики. Taiko и Catch работают только без вибрации.&#x0a;3. Запусти Start Engine в Intiface Central. В PulseDeck нажми «Найти», выбери устройство и вручную включи реакцию. Предел 50% можно поднять до 100% только для этого сеанса профиля."/>
       <Border Height="1" Background="#353741" Margin="0,19"/>
       <TextBlock FontSize="15" FontWeight="SemiBold" Text="Остановить или сменить профиль"/>
       <TextBlock FontSize="14" Margin="0,7,0,0" Foreground="#C8CDD7" TextWrapping="Wrap" LineHeight="20"
          Text="«Стоп» отключает реакцию. Кнопка «К играм» завершает профиль перед выходом на главный экран. При закрытии PulseDeck также завершает профиль."/>
-      <TextBlock FontSize="13" Margin="0,13,0,0" Foreground="#A5ADB9" Text="PulseDeck 0.1.0-alpha.6   ·   Автообновление не настроено"/>
+      <TextBlock FontSize="13" Margin="0,13,0,0" Foreground="#A5ADB9" Text="PulseDeck 0.1.0-alpha.7   ·   Автообновление не настроено"/>
       <Button x:Name="Dismiss" Margin="0,21,0,0" Click="CloseHelp" Background="#86F4CC" Foreground="#10241C" Height="42" Content="Готово"/>
      </StackPanel>
     </Border>

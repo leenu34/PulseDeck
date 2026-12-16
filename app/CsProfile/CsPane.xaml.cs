@@ -27,8 +27,11 @@ public partial class CsPane:UserControl {
     internal string outputReason="Остановлено";
     object? activeDevice;
     Task stopTask=Task.CompletedTask;
-    internal const double MotorLimit=.50;
-    static bool ValidMotorCommand(double x)=>double.IsFinite(x) && x>=0 && x<=MotorLimit;
+    internal const double DefaultMotorLimit=.50, OptInMotorLimit=1;
+    const double DefaultPower=20;
+    bool allowHundredThisRun;
+    static double MotorLimit(bool allowHundred)=>allowHundred?OptInMotorLimit:DefaultMotorLimit;
+    static bool ValidMotorCommand(double x,bool allowHundred)=>double.IsFinite(x) && x>=0 && x<=MotorLimit(allowHundred);
     static readonly TimeSpan CommandTimeout=TimeSpan.FromMilliseconds(1000);
     readonly bool selfCheck;
     Task pulse=Task.CompletedTask;
@@ -47,6 +50,9 @@ public partial class CsPane:UserControl {
             r.Checked+=(_,_)=>LockControls();
             r.Unchecked+=(_,_)=>LockControls();
         }
+        AllowHundred.Checked+=(_,_)=>ApplyIntensityLimit();
+        AllowHundred.Unchecked+=(_,_)=>ApplyIntensityLimit();
+        ClearSessionLimit();
         Dry.IsChecked=true;
         PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Escape){e.Handled=true;Halt(this,e);}};
         watchdog.Tick+=(_,_)=>Watchdog(lastFrame!=null && CsForeground(), Environment.TickCount64);
@@ -226,6 +232,16 @@ public partial class CsPane:UserControl {
             if(again)PostInbox();
         }
     }
+    void ApplyIntensityLimit(){
+        Power.Maximum=MotorLimit(AllowHundred.IsChecked==true)*100;
+        PowerTitle.Text=$"Максимальная сила · лимит {Power.Maximum:0} %";
+        LockControls();
+    }
+    void ClearSessionLimit(){
+        allowHundredThisRun=false;
+        AllowHundred.IsChecked=false;
+        Power.Value=Math.Min(Power.Value,DefaultPower);
+    }
     void Labels(){
         PowerLabel.Text=$"{Power.Value:0} %";TimeLabel.Text=$"{Duration.Value:0} мс";
         StartBtn.Content=running?"Запущено":Dry.IsChecked==true?"Начать проверку":"Включить вибрацию";
@@ -234,7 +250,8 @@ public partial class CsPane:UserControl {
         bool idle=!closing&&!running&&!scanning&&!stopping&&!setupBusy;
         SetupGsi.IsEnabled=SpeedGsi.IsEnabled=RestoreGsi.IsEnabled=idle&&!selfCheck&&activated;
         StartBtn.IsEnabled=idle&&!outputUnconfirmed&&!disconnectFailed&&(selfCheck || gsi!=null)&&(Good.IsChecked==true || Bad.IsChecked==true);
-        StopBtn.IsEnabled=running;
+        StopBtn.IsEnabled=running || (!stopping && AllowHundred.IsChecked==true);
+        AllowHundred.IsEnabled=idle&&!outputUnconfirmed&&!disconnectFailed;
         Dry.IsEnabled=Bad.IsEnabled=Good.IsEnabled=idle;
         Scan.IsEnabled=idle && !outputUnconfirmed && !disconnectFailed && !selfCheck && gsi!=null;
         Devices.IsEnabled=Scan.IsEnabled&&Devices.Items.Count>0;
@@ -243,6 +260,7 @@ public partial class CsPane:UserControl {
     Task Disconnect(){
         var c=client;client=null;
         if(c==null)return disconnectTask;
+        ClearSessionLimit();
         return disconnectTask=DisconnectCore(c,disconnectTask);
     }
     async Task DisconnectCore(ButtplugClient c,Task prior){
@@ -269,6 +287,7 @@ public partial class CsPane:UserControl {
                 return;
             }
             if(scanning)return;
+            ClearSessionLimit();
             if(removed==null){
                 Devices.Items.Clear();
                 _=Disconnect();
@@ -315,6 +334,7 @@ public partial class CsPane:UserControl {
         if(closing||setupBusy||outputUnconfirmed||disconnectFailed||running||stopping||scanning||!pulse.IsCompleted||(!selfCheck && gsi==null))return;
         if(Good.IsChecked!=true && Bad.IsChecked!=true){Footer.Text="Выбери событие: урон или смерть.";return;}
         send=null;selected=null;activeDevice=null;
+        bool allowHundred=AllowHundred.IsChecked==true;
         if(Dry.IsChecked!=true){
             if(selfCheck || Conflict())return;
             var item=Devices.SelectedItem as System.Windows.Controls.ComboBoxItem;
@@ -323,7 +343,7 @@ public partial class CsPane:UserControl {
             if(d==null||c?.Connected!=true){Note.Text="Нажми «Найти» и выбери устройство.";return;}
             selected=d.Index;activeDevice=d;
             send=async x=>{
-                if(!ValidMotorCommand(x))throw new IOException("Недопустимая мощность для альфа-версии PulseDeck.");
+                if(!ValidMotorCommand(x,allowHundred))throw new IOException("Недопустимая мощность для альфа-версии PulseDeck.");
                 if(!ReferenceEquals(c,client)||!ReferenceEquals(d,activeDevice)
                     ||(x>0&&(!running||closing||stopping||wasPaused||!ConnectedToSelection()||!CsForeground())))
                     throw new IOException("Сеанс устройства завершён.");
@@ -339,6 +359,7 @@ public partial class CsPane:UserControl {
         }
         Interlocked.Increment(ref epoch);
         tracker.Reset();
+        allowHundredThisRun=allowHundred;
         cancel=new();running=true;wasPaused=true;hasFocusedRun=false;
         a=b=nextDeathRhythm=0;Hits.Text=Miss.Text="0";
         acceptedPulses=busyMissSamples=0;
@@ -349,7 +370,7 @@ public partial class CsPane:UserControl {
     async void Halt(object s,RoutedEventArgs e)=>await StopRun();
     Task StopRun()=>stopping?stopTask:(stopTask=DrainRun());
     async Task DrainRun(){
-        running=false;stopping=true;cancel?.Cancel();LockControls();
+        running=false;stopping=true;cancel?.Cancel();ClearSessionLimit();LockControls();
         Interlocked.Increment(ref epoch);tracker.Reset();activeDamage=null;
         Footer.Text="Остановлено. Последние счётчики сохранены в окне.";
         outputReason="Остановлено";
@@ -421,7 +442,7 @@ public partial class CsPane:UserControl {
     }
     async Task<bool> Pulse(Func<double,Task> command,CsEvent kind,CancellationToken token){
         bool death=kind==CsEvent.Death;
-        double strength=Math.Clamp(Power.Value,5,MotorLimit*100)*(death?1:.7)/100;
+        double strength=Math.Clamp(Power.Value,5,MotorLimit(allowHundredThisRun)*100)*(death?1:.7)/100;
         var rhythm=death?DeathRhythm(nextDeathRhythm):
             ("",new[]{(int)Math.Round(Math.Clamp(Duration.Value,40,250)*.7)});
         var (label,steps)=rhythm;
@@ -645,7 +666,7 @@ public partial class CsPane:UserControl {
         await StopRun();
         if(running||send!=null||Dry.IsChecked!=true)throw new Exception("Disarm");
         Power.Value=100;
-        if(Power.Value!=50 || !ValidMotorCommand(.50) || ValidMotorCommand(.5001) || ValidMotorCommand(double.NaN))throw new Exception("Alpha power cap");
+        if(Power.Value!=50 || !ValidMotorCommand(.50,false) || ValidMotorCommand(.5001,false) || ValidMotorCommand(double.NaN,true))throw new Exception("Alpha power cap");
         StartRun(this,new RoutedEventArgs());
         commands.Clear();
         send=x=>{lock(commands)commands.Add(x);return Task.CompletedTask;};
@@ -654,6 +675,22 @@ public partial class CsPane:UserControl {
         frame["player"]!["match_stats"]!["deaths"]=3;Frame(0);await pulse;
         if(!commands.SequenceEqual(new[]{.35,0}.Concat(Beats(4,.50))))throw new Exception("Maximum");
         await StopRun();
+        if(AllowHundred.IsChecked==true || Power.Value>20 || Power.Maximum!=50)throw new Exception("Stop did not reset default intensity");
+        AllowHundred.IsChecked=true;
+        Power.Value=100;
+        if(!ValidMotorCommand(1,true) || ValidMotorCommand(1.001,true) || ValidMotorCommand(-.01,true)
+            || Power.Maximum!=100 || Power.Value!=100 || send!=null)throw new Exception("Explicit 100 percent cap");
+        StartRun(this,new RoutedEventArgs());
+        if(!allowHundredThisRun || AllowHundred.IsEnabled)throw new Exception("Opt-in not captured at arm");
+        commands.Clear();
+        send=x=>{lock(commands)commands.Add(x);return Task.CompletedTask;};
+        frame["map"]!["round"]=5;
+        Frame(100);Frame(80);await pulse;
+        frame["player"]!["match_stats"]!["deaths"]=4;Frame(0);await pulse;
+        if(!commands.SequenceEqual(new[]{.7,0}.Concat(Beats(4,1))))throw new Exception("Explicit high damage and death");
+        await StopRun();
+        if(AllowHundred.IsChecked==true || Power.Value>20 || Power.Maximum!=50 || allowHundredThisRun)
+            throw new Exception("Opt-in leaked after previous run");
         Power.Value=20;
         Hits.Text=Miss.Text="0";
         Status.Text="Жду CS2";Mode.Text="CS2";

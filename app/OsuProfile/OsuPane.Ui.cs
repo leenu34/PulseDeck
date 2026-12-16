@@ -50,7 +50,8 @@ public partial class OsuPane
                         (File.GetAttributes(uiFile) & FileAttributes.ReparsePoint) != 0)
                         throw new IOException("Папка настроек не должна быть ссылкой.");
                     var (power, duration) = ReadUi(uiFile);
-                    Power.Value = Math.Min(20, power);
+                    normalPower=Math.Min(20, power);
+                    Power.Value = normalPower;
                     Duration.Value = duration;
                     SettingsHint.Text = "Длительность загружена; стартовая сила не выше 20 %.";
                 }
@@ -98,13 +99,18 @@ public partial class OsuPane
             throw new IOException("Папка настроек не должна быть ссылкой.");
         string temporary = Path.Combine(folder, Path.GetRandomFileName());
         using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            JsonSerializer.Serialize(stream, new { power, duration });
+            JsonSerializer.Serialize(stream, new { power=Math.Clamp(power,5,50), duration });
         try { File.Move(temporary, path, overwrite: true); }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
     private void UiValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
+        if(changingPowerPolicy)return;
+        if(ReferenceEquals(sender,Power)){
+            if(highPowerAllowed)return;
+            normalPower=Math.Clamp((int)Power.Value,5,50);
+        }
         uiDirty = true;
         uiSave.Stop();
         uiSave.Start();
@@ -123,7 +129,7 @@ public partial class OsuPane
         }
         try
         {
-            PersistUi(uiFile, (int)Power.Value, (int)Duration.Value);
+            PersistUi(uiFile, normalPower, (int)Duration.Value);
             uiDirty = false;
             SettingsHint.Text = "Настройки сохранены. При следующем открытии сила не выше 20 %.";
             SettingsHint.Foreground = uiMuted;

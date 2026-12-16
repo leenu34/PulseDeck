@@ -48,10 +48,14 @@ public partial class OsuPane:UserControl {
     bool diagnosticsOnly;
     string? displayedMapKey;
     double displayedGameTime;
+    bool highPowerAllowed,changingPowerPolicy;
+    int normalPower=20,powerBeforeBoost=20;
     public OsuPane(bool preview){
         this.preview=preview;
         InitializeComponent();
         Power.ValueChanged+=(_,_)=>Labels();Duration.ValueChanged+=(_,_)=>Labels();
+        HighPower.Checked+=(_,_)=>HighPowerChanged();
+        HighPower.Unchecked+=(_,_)=>HighPowerChanged();
         foreach(var r in new[]{Dry,Good,Bad})r.Checked+=(_,_)=>Labels();
         focusWatch.Tick+=(_,_)=>CheckFocus();
         PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Escape){e.Handled=true;Halt(this,e);}};
@@ -298,11 +302,43 @@ public partial class OsuPane:UserControl {
     bool CanFindDevice() => activated&&!preview&&!closing&&!running&&!scanning&&!stopping&&
         !retiredUnverified&&!outputUnconfirmed&&pulse.IsCompleted;
 
+    bool CanChangeHighPower() => activated&&!preview&&!closing&&!running&&!scanning&&!stopping&&
+        !diagnosticsOnly&&!retiredUnverified&&!outputUnconfirmed&&pulse.IsCompleted;
+
+    void HighPowerChanged(){
+        bool enabled=HighPower.IsChecked==true;
+        if(enabled&&!CanChangeHighPower()){HighPower.IsChecked=false;return;}
+        if(enabled==highPowerAllowed)return;
+        changingPowerPolicy=true;
+        try{
+            highPowerAllowed=enabled;
+            if(enabled){
+                powerBeforeBoost=Math.Clamp((int)Power.Value,5,50);
+                Power.Maximum=100;
+            }else{
+                Power.Maximum=50;
+                Power.Value=Math.Min(20,powerBeforeBoost);
+            }
+        }finally{changingPowerPolicy=false;}
+        Labels();
+    }
+
+    void ClearHighPower(){
+        if(HighPower.IsChecked==true)HighPower.IsChecked=false;
+    }
+
+    internal static double ClampMotor(double requested,bool authorizedAtArm,bool currentlyAllowed){
+        if(!double.IsFinite(requested)||requested<0)
+            throw new IOException("Некорректная сила вибрации.");
+        return Math.Min(requested,authorizedAtArm&&currentlyAllowed?1.0:0.50);
+    }
+
     void LockControls(){
         StartBtn.IsEnabled=!closing&&!running&&!scanning&&!stopping&&(available||testing);
         StopBtn.IsEnabled=running;
         Dry.IsEnabled=!closing&&!running&&!scanning&&!stopping;
         Bad.IsEnabled=Good.IsEnabled=Dry.IsEnabled&&!diagnosticsOnly;
+        HighPower.IsEnabled=CanChangeHighPower();
         Power.IsEnabled=Duration.IsEnabled=!closing&&!diagnosticsOnly;
         Scan.IsEnabled=CanFindDevice();
         Scan.ToolTip=Scan.IsEnabled?"Подключает Intiface, не включая вибрацию.":
@@ -314,6 +350,7 @@ public partial class OsuPane:UserControl {
     }
     Task Disconnect(){
         var c=client;client=null;
+        if(c!=null)ClearHighPower();
         return c==null?retireTask:retireTask=Retire(c,retireTask);
     }
     async Task Retire(ButtplugClient c,Task previous){
@@ -331,6 +368,9 @@ public partial class OsuPane:UserControl {
     void OnLost(ButtplugClient source,object? removed=null){
         _=Dispatcher.InvokeAsync(()=>{
             if(closing || !ReferenceEquals(client,source))return;
+            if(removed==null || ReferenceEquals(activeDevice,removed) ||
+                ReferenceEquals((Devices.SelectedItem as ComboBoxItem)?.Tag,removed))
+                ClearHighPower();
             if(selected!=null){
                 if(removed==null || ReferenceEquals(activeDevice,removed))FaultDevice();
                 return;
@@ -405,6 +445,7 @@ public partial class OsuPane:UserControl {
             var d=c?.Devices.FirstOrDefault(x=>ReferenceEquals(x,item?.Tag));
             if(d==null||c?.Connected!=true){Note.Text="Нажми «Найти» и выбери устройство.";return;}
             selected=d.Index;activeDevice=d;
+            bool highPowerAtArm=highPowerAllowed&&HighPower.IsChecked==true;
             send=async x=>{
                 if(!ReferenceEquals(c,client)||!ReferenceEquals(d,activeDevice)||!ConnectedToSelection()
                     ||(x>0&&(!running||closing||stopping||wasPaused||Dry.IsChecked==true||
@@ -413,8 +454,9 @@ public partial class OsuPane:UserControl {
                         !OsuPolling.IsFresh(telemetryCycleStart)||
                         LegacyConflict()||!ForegroundOsu())))
                     throw new IOException("Сеанс устройства завершён.");
-                if(!double.IsFinite(x)||x<0)throw new IOException("Некорректная сила вибрации.");
-                x=Math.Min(x,0.50); // Non-bypassable physical send boundary, independent of slider/settings.
+                // The explicit per-arm ceiling and current consent both apply at SDK dispatch.
+                // A zero can still drain this session after consent was revoked.
+                x=ClampMotor(x,highPowerAtArm,highPowerAllowed&&HighPower.IsChecked==true);
                 // Each command has its own deadline. Never pass the cancelled pulse token to zero.
                 using var deadline=new CancellationTokenSource(CommandTimeout);
                 long commandStart=Stopwatch.GetTimestamp();
@@ -444,6 +486,7 @@ public partial class OsuPane:UserControl {
     Task StopRun()=>stopping?stopTask:(stopTask=DrainRun());
     async Task DrainRun(){
         running=false;stopping=true;++armEpoch;activePlaySeen=false;activeOsuFrame=0;motorMode=-1;
+        ClearHighPower();
         cancel?.Cancel();LockControls();last=null;
         Footer.Text="Остановлено. Последние счётчики сохранены в окне.";
         outputReason="Остановлено";
@@ -540,6 +583,7 @@ public partial class OsuPane:UserControl {
 
     void ObserveRuleset(bool playing,int mode){
         bool dryOnly=playing&&!OsuJudgements.SupportsMotor(mode);
+        if(dryOnly)ClearHighPower();
         if(dryOnly && running && selected!=null){
             // Revoke prior manual consent, even if the previous Play sample was not yet confirmed.
             // StopRun cancels immediately and drains only the older in-flight pulse.

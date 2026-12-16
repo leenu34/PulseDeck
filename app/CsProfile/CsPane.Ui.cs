@@ -45,7 +45,7 @@ public partial class CsPane
             {
                 try
                 {
-                    var (power, duration) = ReadUi(uiFile);
+                    var (_, duration) = ReadUi(uiFile);
                     Power.Value = 20;
                     Duration.Value = duration;
                     SettingsHint.Text = "Длительность загружена. При запуске вибрация выключена.";
@@ -56,7 +56,6 @@ public partial class CsPane
                     SettingsHint.Foreground = uiWait;
                 }
             }
-            Power.ValueChanged += UiValueChanged;
             Duration.ValueChanged += UiValueChanged;
             uiSave.Tick += SaveUi;
         }

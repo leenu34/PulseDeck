@@ -204,7 +204,7 @@ public partial class MainWindow : Window
             card.Dot.Fill=!available?Amber:Green;
         }
         bool osu=selected?.GameId=="osu", cs=selected?.GameId=="cs2", ready=selected!=null&&(!osu||osuAvailable);
-        VersionTag.Text="ALPHA 06";
+        VersionTag.Text="ALPHA 07";
         ModuleTitle.Text=selected?.Title??"Нет профиля";
         ModuleInfo.Text=osu?(osuAvailable?"tosu запускается в фоне":"Распакуй папку games/osu/tosu"):cs?"Урон и три ритма для смерти":"Встроенный игровой профиль";
         ModuleInfo.Foreground=ready?Gray:Amber;
@@ -220,7 +220,7 @@ public partial class MainWindow : Window
         StartTitle.Text=busy?"Открываю профиль…":blockedUntilRestart?"Нужен перезапуск":legacy?"Закрой отдельный LazerLink":
             ready?(osu?"Открыть профиль osu!":cs?"Открыть профиль CS2":"Открыть профиль"):"Профиль недоступен";
         Notice.Text=notice!=null&&Environment.TickCount64<noticeUntil?notice:
-            "Вибрация включается вручную, максимум 50%. Кнопка «Стоп» видна в каждом профиле.";
+            "Сила при открытии до 20%. Предел 50%; до 100% только вручную на этот сеанс. «Стоп» виден в каждом профиле.";
         AutoLabel.Text=AutoPick.IsChecked==true?"Автовыбор по окну игры":"Ручной выбор";
         AutoDot.Fill=AutoPick.IsChecked==true?Green:Gray;
     }

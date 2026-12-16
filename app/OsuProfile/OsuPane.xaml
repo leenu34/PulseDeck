@@ -353,6 +353,10 @@
             </DockPanel>
             <Slider x:Name="Power" Minimum="5" Maximum="50" Value="20" TickFrequency="5" SmallChange="5" LargeChange="10"
                     IsSnapToTickEnabled="True" Margin="0,3,0,7" AutomationProperties.Name="Сила, проценты"/>
+            <CheckBox x:Name="HighPower" IsChecked="False" IsEnabled="False" Margin="0,0,0,9"
+                      HorizontalAlignment="Left" Foreground="#FFCE9A"
+                      ToolTip="Только для текущего сеанса. Само разрешение не запускает вибрацию."
+                      Content="Разрешить до 100% на этот сеанс"/>
             <DockPanel>
               <TextBlock DockPanel.Dock="Right" FontWeight="SemiBold" Foreground="#71E6C7" x:Name="TimeLabel"/>
               <TextBlock>Длительность импульса</TextBlock>
@@ -360,7 +364,7 @@
             <Slider x:Name="Duration" Foreground="#71E6C7" Minimum="40" Maximum="400" Value="90" TickFrequency="10" SmallChange="10" LargeChange="50"
                     IsSnapToTickEnabled="True" Margin="0,3,0,0" AutomationProperties.Name="Длительность, миллисекунды"/>
             <TextBlock x:Name="SettingsHint" Style="{StaticResource hint}" FontSize="12" Margin="0,6,0,0"
-                       Text="Сила до 50 %; запуск всегда в режиме без вибрации."/>
+                       Text="Старт не выше 20 %. Разрешение на 100 % не сохраняется."/>
           </StackPanel>
         </Border>
         <Expander x:Name="Diagnostics" Header="Диагностика" Foreground="#D6D8EE" HorizontalContentAlignment="Stretch">
