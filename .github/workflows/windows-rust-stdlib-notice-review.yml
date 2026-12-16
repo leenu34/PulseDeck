@@ -1,0 +1,70 @@
+name: Hosted Rust stdlib license evidence (review only)
+on:
+  push:
+    branches:
+      - check/rust-attribution
+permissions:
+  contents: read
+
+jobs:
+  rust-stdlib-notice:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Save only exact upstream stdlib attribution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_REPOSITORY -cne 'leenu34/PulseDeck') {
+            throw 'Intended only for evidence review on the official hosted Windows runner.'
+          }
+          $toolchain = 'nightly-2026-09-28'
+          $commit = 'd080e7dff1b0fc54541545252818f8cccf995d05'
+          $target = 'x86_64-pc-windows-msvc'
+          $expectedEngine = '7E20562C6892C8313B0ABDF3174154D61A0380FAE14704F66DBF9D3BE22CBD99'
+          $base = Join-Path $env:RUNNER_TEMP 'pulsedeck-rust-notice-scratch'
+          $out = Join-Path $env:RUNNER_TEMP 'pulsedeck-rust-notice-review'
+          if ((Test-Path -LiteralPath $base) -or (Test-Path -LiteralPath $out)) {
+            throw 'Expected fresh runner scratch.'
+          }
+          [void][IO.Directory]::CreateDirectory($base)
+          [void][IO.Directory]::CreateDirectory($out)
+          $env:RUSTUP_HOME = Join-Path $base 'rustup'
+          $env:RUSTUP_DIST_SERVER = 'https://static.rust-lang.org'
+          $rustup = (Get-Command rustup.exe -CommandType Application).Source
+          & $rustup set auto-self-update disable
+          if ($LASTEXITCODE -ne 0) { throw 'Scratch Rustup setup failed.' }
+          & $rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain evidence unavailable.' }
+          $proof = @(& $rustup run $toolchain rustc -Vv)
+          if ($LASTEXITCODE -ne 0 -or $proof -cnotcontains "commit-hash: $commit" -or
+              $proof -cnotcontains "host: $target" -or $proof -cnotcontains 'release: 1.101.0-nightly') {
+            throw 'Rust provenance does not match Engine audit run 49741455328.'
+          }
+          $sysroot = [string](& $rustup run $toolchain rustc --print sysroot)
+          if ($LASTEXITCODE -ne 0 -or !$sysroot.StartsWith(($env:RUSTUP_HOME + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Rust sysroot escaped runner scratch.'
+          }
+          $file = Get-Item -LiteralPath (Join-Path $sysroot 'share\doc\rust\COPYRIGHT-library.html')
+          if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $file.Length -lt 1024 -or $file.Length -gt 8MB) {
+            throw 'Unexpected stdlib attribution file.'
+          }
+          [IO.File]::Copy($file.FullName,(Join-Path $out 'COPYRIGHT-library.html'),$false)
+          $hash = (Get-FileHash -LiteralPath (Join-Path $out $file.Name) -Algorithm SHA256).Hash
+          [ordered]@{
+            schema=1;purpose='review-only';engineAuditRun='49741455328';engineSha256=$expectedEngine
+            rustToolchain=$toolchain;rustCommit=$commit;target=$target
+            notice='COPYRIGHT-library.html';noticeBytes=$file.Length;noticeSha256=$hash
+            archiveComponent='rustc-nightly-x86_64-pc-windows-msvc'
+            scratchRun=$env:GITHUB_RUN_ID
+          } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $out 'review-receipt.json') -Encoding utf8
+      - name: Retain text and digest only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-stdlib-attribution-review-${{ github.run_id }}
+          path: ${{ runner.temp }}/pulsedeck-rust-notice-review/
+          if-no-files-found: error
+          retention-days: 7
