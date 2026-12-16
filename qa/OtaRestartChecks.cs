@@ -18,7 +18,8 @@ static class OtaRestartChecks
         internal readonly List<string> Calls=[];
         public bool ProductionReady{get;set;}=true;
         internal bool Drain=true,Ready=true,Shutdown=true,Waiter=true;
-        internal TaskCompletionSource<bool>? InitialIdleGate;
+        internal TaskCompletionSource<bool>? InitialIdleGate,ReleaseAckGate;
+        internal readonly UpdateExitFence ExitFence=new();
         internal Queue<bool> IdleValues=new();
         public Task<bool> IsIdleAsync(CancellationToken token)
         {
@@ -44,10 +45,32 @@ static class OtaRestartChecks
             if(grant!=Grant)throw new InvalidOperationException("prepared incorrect grant");
             return Task.FromResult<IPreparedRestartWaiter?>(Waiter?new FakeWaiter(this):null);
         }
-        public bool RequestOwnShutdownAfterDrain(){Calls.Add("shutdown");return Shutdown;}
+        public async Task<bool> ReleaseAndRequestOwnShutdownAsync(IPreparedRestartWaiter waiter,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();Calls.Add("reserve");
+            if(!Shutdown)return false;
+            ExitFence.Latch();
+            if(!await waiter.ReleaseScheduledShutdownAsync(token))return false;
+            token.ThrowIfCancellationRequested();
+            Calls.Add("shutdown");
+            ExitFence.Confirm();
+            return true;
+        }
         sealed class FakeWaiter(Prep p):IPreparedRestartWaiter
         {
-            public Task<bool> CommitAsync(CancellationToken token){p.Calls.Add("commit");return Task.FromResult(p.Ready);}
+            bool committed,released;
+            public Task<bool> CommitAsync(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();p.Calls.Add("commit");
+                return Task.FromResult(committed=p.Ready);
+            }
+            public Task<bool> ReleaseScheduledShutdownAsync(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!committed||released)throw new InvalidOperationException("RELEASE requires one committed waiter");
+                released=true;p.Calls.Add("release");
+                return p.ReleaseAckGate?.Task.WaitAsync(token)??Task.FromResult(true);
+            }
             public Task CancelAsync(){p.Calls.Add("cancel");return Task.CompletedTask;}
             public ValueTask DisposeAsync(){p.Calls.Add("dispose");return ValueTask.CompletedTask;}
         }
@@ -115,12 +138,27 @@ static class OtaRestartChecks
             "unacknowledged safety stop prevents waiter/shutdown");
         prep=new Prep(target){Ready=false};
         outcome=await host.PrepareAfterClickAsync(true,Origin,prep,CancellationToken.None);
-        Check(outcome==RestartOutcome.WaiterUnavailable&&prep.Calls.TakeLast(3).SequenceEqual(new[]{"commit","cancel","dispose"}),
-            "failed commit disarms fake waiter");
+        Check(outcome==RestartOutcome.WaiterUnavailable&&prep.Calls.TakeLast(3).SequenceEqual(new[]{"commit","cancel","dispose"})&&
+            !prep.Calls.Contains("release"),"failed commit disarms fake waiter before RELEASE");
+        prep=new Prep(target){IdleValues=new Queue<bool>(new[]{true,true,true,true,false})};
+        outcome=await host.PrepareAfterClickAsync(true,Origin,prep,CancellationToken.None);
+        Check(outcome==RestartOutcome.NotIdle&&prep.Calls.TakeLast(4).SequenceEqual(new[]{"commit","idle","cancel","dispose"})&&
+            !prep.Calls.Contains("release"),"new conflict after commit blocks RELEASE");
         prep=new Prep(target){Shutdown=false};
         outcome=await host.PrepareAfterClickAsync(true,Origin,prep,CancellationToken.None);
-        Check(outcome==RestartOutcome.ShutdownDenied&&prep.Calls.TakeLast(3).SequenceEqual(new[]{"shutdown","cancel","dispose"}),
-            "shutdown denied; cancel without replacing original");
+        Check(outcome==RestartOutcome.ShutdownDenied&&prep.Calls.TakeLast(3).SequenceEqual(new[]{"reserve","cancel","dispose"})&&
+            !prep.Calls.Contains("release")&&!prep.Calls.Contains("shutdown")&&prep.ExitFence.Enforce(0)==0,
+            "shutdown reservation denied; cancel without sending RELEASE");
+        prep=new Prep(target){ReleaseAckGate=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)};
+        var awaitingRelease=host.PrepareAfterClickAsync(true,Origin,prep,CancellationToken.None);
+        Check(!awaitingRelease.IsCompleted&&prep.Calls.TakeLast(4).SequenceEqual(new[]{"commit","idle","reserve","release"})&&
+            !prep.Calls.Contains("shutdown")&&prep.ExitFence.Enforce(0)!=0,
+            "wait for RELEASE acknowledgement before allowing shutdown or clean exit");
+        prep.ReleaseAckGate.SetResult(false);
+        outcome=await awaitingRelease;
+        Check(outcome==RestartOutcome.ShutdownDenied&&prep.Calls.TakeLast(4).SequenceEqual(new[]{"reserve","release","cancel","dispose"})&&
+            !prep.Calls.Contains("shutdown")&&prep.ExitFence.Enforce(0)!=0&&prep.ExitFence.Enforce(3)==3,
+            "lost RELEASE acknowledgement cancels and leaves unrelated clean exit fenced");
         prep=new Prep(target){InitialIdleGate=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)};
         var preparing=host.PrepareAfterClickAsync(true,Origin,prep,CancellationToken.None);
         var rejected=await host.PrepareAfterClickAsync(true,Origin,prep,CancellationToken.None);
@@ -128,8 +166,9 @@ static class OtaRestartChecks
         prep.InitialIdleGate.SetResult(true);
         outcome=await preparing;
         Check(outcome==RestartOutcome.WaitingForOriginal&&prep.Calls.SequenceEqual(new[]{
-            "idle","stage","verify","idle","drain","idle","waiter","idle","commit","idle","shutdown","dispose"}),
-            "stage → verify → stop ACK → commit → old shutdown; no direct launch");
+            "idle","stage","verify","idle","drain","idle","waiter","idle","commit","idle","reserve","release","shutdown","dispose"})&&
+            prep.ExitFence.Enforce(0)==0,
+            "stage, verify, stop ACK, commit, reserve, RELEASE ACK, old shutdown; no direct launch");
 
         host=Host();
         var after=new After(target){Authenticated=false};
@@ -156,7 +195,7 @@ static class OtaRestartChecks
         var replay=await host.StartOnlyAfterExitAsync(Grant,after,CancellationToken.None);
         Check(outcome==RestartOutcome.CandidateStarted&&replay==RestartOutcome.InvalidGrant&&
             after.Calls.SequenceEqual(new[]{"authenticate","wait original","idle","verify","idle","launch intention only","authenticate"}),
-            "mock authenticated exit → revalidate → readiness; consumed grant cannot replay");
+            "mock authenticated exit, revalidate, readiness; consumed grant cannot replay");
         Check(File.ReadAllBytes(sentinel).SequenceEqual(Previous) && Directory.EnumerateFiles(old).Count()==1,
             "original and rollback marker untouched, no process called");
         Console.WriteLine($"PASS {Passed} restart-order gates, transport entirely simulated");
